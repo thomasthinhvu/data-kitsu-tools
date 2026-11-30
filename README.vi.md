@@ -96,6 +96,12 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-11-30]
+  - **Version 2.3:** thêm **Refresh Status** ở hàng đầu tiên trong menu chuột phải của `SHOTS LIST` (hỗ trợ chọn 1 hoặc nhiều shot) để làm mới trạng thái các shot đã hoàn thành/gạch ngang để có thể copy lại.
+- [26-11-27]
+  - **Version 2.2:**
+    - **Nâng cấp Copy Engine đa nhiệm & chống crash (`copy_engine.py`):** tự động nhận diện topology ổ đĩa (`same_disk` / `distinct_disks` / `network`) để tối ưu số luồng (`AUTO`), quản lý RAM giới hạn bằng `DynamicBufferPool`, hỗ trợ đường dẫn dài Windows (`\\?\` & `\\?\UNC\`), tiền cấp phát file, pipeline đọc/ghi song song cho file lớn (`>= 32 MB`), và lập lịch gối đầu nhiều shot (cross-shot sliding-window).
+    - **Khôi phục lỗi, Verify Checksum & Journal chống mất dữ liệu:** tự động retry khi file bị lock tạm thời, `ReconnectBarrier` tự chờ khi rớt ổ mạng/USB, tùy chọn `VERIFY` checksum (`CRC32`, `BLAKE2b`, `SHA256`), nút `RETRY FAILED` cho các file lỗi, cập nhật UI mượt theo chu kỳ `100 ms` kèm tốc độ & ETA, và nhật ký `transfer_journal.jsonl`.
 - [26-11-25]
   - **Version 2.10:**
     - **Publish Revision & cập nhật đa cột Kitsu:** chuyển upload hình/video lên Kitsu sang chuẩn **Publish Revision** (`add-preview` + `set-main-preview`, tự render MP4 qua `ffmpeg` hoặc JPG frame 1), cho chọn cột/trạng thái đích với 2 dòng độc lập có checkbox (`Compositing → ĐợiCheck` và `Rendering → ĐợiCheck`), và thêm **Update Kitsu Now** trong menu chuột phải.

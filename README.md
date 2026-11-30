@@ -88,6 +88,12 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-11-30]
+  - **Version 2.3:** added **Refresh Status** at the top of the shot list right-click context menu (supporting single and multi-selection) to reset completed/struck-through or copied shots so they can be copied again.
+- [26-11-27]
+  - **Version 2.2:**
+    - **Resilient multi-tasking Copy Engine (`copy_engine.py`):** upgraded the file transfer core with drive topology detection (`same_disk` / `distinct_disks` / `network`), bounded `DynamicBufferPool`, Windows extended-length path (`\\?\` & `\\?\UNC\`) support, NTFS/POSIX preallocation, overlapped async reader/writer pipeline for large files (`>= 32 MB`), and cross-shot sliding-window scheduling.
+    - **Error recovery, Checksum Verify & Crash-Safe Journal:** added automatic exponential-backoff retries for transient file locks, `ReconnectBarrier` auto-wait when network/USB drives drop, optional post-copy checksum verification (`CRC32`, `BLAKE2b`, `SHA256`), `RETRY FAILED` action button, 100ms throttled progress/ETA UI snapshots, and append-only `transfer_journal.jsonl`.
 - [26-11-25]
   - **Version 2.10:**
     - **Publish Revision & multi-column Kitsu updates:** switched Kitsu preview uploads from comment attachments to official **Publish Revision** (`add-preview` + `set-main-preview`, supporting MP4 preview via `ffmpeg` or frame-1 JPG), added selectable department/status target rows (`Compositing → ĐợiCheck` and `Rendering → ĐợiCheck` with individual enable checkboxes), and added **Update Kitsu Now** in the shot context menu.

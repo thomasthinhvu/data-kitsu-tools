@@ -40,6 +40,7 @@ from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QIcon, QImage, QKey
                            QPixmap, QPolygonF, QTextCursor)
 from PySide6.QtWidgets import QFrame
 from PySide6.QtWidgets import QTabWidget, QTextBrowser
+import copy_engine
 import kitsu_client
 import retro_sfx
 import shot_import
@@ -54,7 +55,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.10"
+APP_VERSION = "2.3"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -572,53 +573,8 @@ def _remove_quiet(path: Path):
 
 def copy_file(src: Path, dst: Path, overwrite: bool,
               paused: threading.Event, stop: threading.Event, stats=None) -> str:
-    """Copy one file in 8 MB chunks. Returns copied / skipped / stopped.
-
-    Data is written to <name>.part first and renamed when complete, so a
-    cancelled copy never leaves a half-written file behind.
-    """
-    if stop.is_set():
-        return "stopped"
-    if dst.exists() and not overwrite and same_size(src, dst):
-        return "skipped"                    # complete copy already there; a short one is redone
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(dst.name + ".part")
-    try:
-        buffer = bytearray(BUFFER_SIZE)
-        view = memoryview(buffer)
-        with open(src, "rb", buffering=BUFFER_SIZE) as fin, \
-                open(tmp, "wb", buffering=BUFFER_SIZE) as fout:
-            while True:
-                while paused.is_set() and not stop.is_set():
-                    time.sleep(0.2)
-                if stop.is_set():
-                    raise _Stopped()
-                if stats is not None:
-                    stats.begin_io()
-                n = 0
-                try:
-                    n = fin.readinto(view) or 0
-                    if n:
-                        fout.write(view[:n])
-                finally:
-                    if stats is not None:
-                        stats.end_io(n)
-                if not n:
-                    break
-            fout.flush()
-            os.fsync(fout.fileno())         # data must reach the disk before the rename
-        try:
-            shutil.copystat(src, tmp)   # keep timestamps, like a copy in Explorer
-        except OSError:
-            pass
-        os.replace(tmp, dst)
-        return "copied"
-    except _Stopped:
-        _remove_quiet(tmp)
-        return "stopped"
-    except BaseException:
-        _remove_quiet(tmp)
-        raise
+    """Copy one file via copy_engine. Returns copied / skipped / stopped."""
+    return copy_engine.copy_file(src, dst, overwrite, paused, stop, stats=stats)
 
 
 # ----------------------------------------------------------------------------
@@ -861,79 +817,91 @@ class ScanWorker(QThread):
 
 
 class CopyWorker(QThread):
-    """Copies the planned shots one after another, files in parallel per shot."""
+    """Copies planned shots using TransferEngine with cross-shot pipelining and 100ms UI snapshots."""
     shot_started = Signal(int, int)         # shot index, file count
     shot_progress = Signal(int, int)        # shot index, files done
     shot_finished = Signal(int, str)        # shot index, done / partial / error
     overall = Signal(int, int)              # files done, files total
-    file_done = Signal(int, str, int, float, str, str)  # shot, file, bytes, seconds, result, error
+    snapshot_updated = Signal(object)       # copy_engine.TransferSnapshot
+    file_done = Signal(int, str, int, float, str, str, str, bool)  # shot, file, bytes, seconds, result, error, checksum, verified
     log = Signal(str)
 
-    def __init__(self, plans, io: IoStats | None = None, threads: int = MAX_WORKERS):
+    def __init__(
+        self,
+        plans,
+        io: IoStats | None = None,
+        threads: int = MAX_WORKERS,
+        *,
+        verify: bool = False,
+        hash_kind: str = copy_engine.HASH_NONE,
+        strict_fsync: bool = False,
+        src_root: Path | None = None,
+        dst_root: Path | None = None,
+        journal_path: Path | None = None,
+    ):
         super().__init__()
-        # plans: list of (shot index, frames, jobs, overwrite)
         self.plans = plans
-        self.pause_event = threading.Event()    # set = paused
-        self.stop_event = threading.Event()     # set = stop requested
         self.io = io or IoStats()
-        self.threads = max(1, threads)
+        self.threads = threads  # 0 = auto from drive topology
+        self.verify = verify
+        self.hash_kind = hash_kind
+        self.strict_fsync = strict_fsync
+        self._event_q: deque[tuple[str, tuple]] = deque()
+        self._event_lock = threading.Lock()
+        self.engine = copy_engine.TransferEngine(
+            plans,
+            threads=threads,
+            verify=verify,
+            hash_kind=hash_kind,
+            strict_fsync=strict_fsync,
+            src_root=src_root,
+            dst_root=dst_root,
+            io_stats=self.io,
+            journal_path=journal_path,
+            on_shot_started=lambda *a: self._enqueue("shot_started", a),
+            on_shot_finished=lambda *a: self._enqueue("shot_finished", a),
+            on_file_done=lambda *a: self._enqueue("file_done", a),
+            on_log=lambda *a: self._enqueue("log", a),
+        )
+        self.pause_event = self.engine.pause_event
+        self.stop_event = self.engine.stop_event
+        self.topology = self.engine.topology
 
-    def _timed_copy(self, src: Path, dst: Path, overwrite: bool):
-        """copy_file with timing. Returns (result, bytes, seconds, error)."""
-        start = time.monotonic()
-        error = ""
-        try:
-            result = copy_file(src, dst, overwrite, self.pause_event, self.stop_event, self.io)
-        except Exception as exc:
-            result, error = "error", str(exc)
-        seconds = time.monotonic() - start
-        nbytes = 0
-        if result == "copied":
-            try:
-                nbytes = src.stat().st_size
-            except OSError:
-                pass
-        return result, nbytes, seconds, error
+    def _enqueue(self, name: str, args: tuple):
+        with self._event_lock:
+            self._event_q.append((name, args))
+
+    def _drain_events(self):
+        while True:
+            with self._event_lock:
+                if not self._event_q:
+                    break
+                name, args = self._event_q.popleft()
+            getattr(self, name).emit(*args)
+
+    @property
+    def failed_jobs(self):
+        return self.engine.failed_jobs
 
     def run(self):
-        total = sum(len(p[2]) for p in self.plans)
-        done_all = 0
-        for index, _frames, jobs, overwrite in self.plans:
-            if self.stop_event.is_set():
-                break
-            self.shot_started.emit(index, len(jobs))
-            done = errors = 0
-            executor = ThreadPoolExecutor(max_workers=self.threads)
-            futures = {executor.submit(self._timed_copy, src, dst, overwrite): (src, dst)
-                       for src, dst in jobs}
+        done_flag = threading.Event()
+
+        def _exec():
             try:
-                for future in as_completed(futures):
-                    if self.stop_event.is_set():
-                        break
-                    src, _dst = futures[future]
-                    try:
-                        result, nbytes, seconds, error = future.result()
-                    except Exception as exc:            # cancelled or unexpected
-                        result, nbytes, seconds, error = "error", 0, 0.0, str(exc)
-                    if result == "stopped":
-                        continue
-                    self.file_done.emit(index, str(src), nbytes, seconds, result, error)
-                    if error:
-                        errors += 1
-                        self.log.emit(f"  error: {error}")
-                        continue
-                    done += 1
-                    done_all += 1
-                    self.shot_progress.emit(index, done)
-                    self.overall.emit(done_all, total)
+                self.engine.run()
             finally:
-                for f in futures:
-                    f.cancel()
-                executor.shutdown(wait=True)
-            if self.stop_event.is_set():
-                self.shot_finished.emit(index, "partial")
-                break
-            self.shot_finished.emit(index, "error" if errors else "done")
+                done_flag.set()
+
+        t = threading.Thread(target=_exec, name="TransferEngineMain", daemon=True)
+        t.start()
+        while not done_flag.wait(0.1):
+            self._drain_events()
+            self.snapshot_updated.emit(self.engine.snapshot())
+        t.join()
+        self._drain_events()
+        snap = self.engine.snapshot()
+        self.snapshot_updated.emit(snap)
+        self.overall.emit(snap.done_files, snap.total_files)
 
 
 # ----------------------------------------------------------------------------
@@ -1124,7 +1092,7 @@ class RunRecorder:
     summary.json. Each finished run also adds one line to history.csv."""
 
     SAMPLE_HEADER = ["time", "elapsed_s", "mb_s", "active_pct", "files_done", "threads"]
-    FILE_HEADER = ["time", "shot", "file", "bytes", "seconds", "mb_s", "result", "error"]
+    FILE_HEADER = ["time", "shot", "file", "bytes", "seconds", "mb_s", "result", "error", "checksum", "verified"]
 
     def __init__(self, config: dict):
         self.config = dict(config, app_version=APP_VERSION, python=sys.version.split()[0],
@@ -1159,7 +1127,8 @@ class RunRecorder:
                            f"{rate:.2f}", f"{active:.1f}", self.files, threads])
         self._samples.flush()
 
-    def file_done(self, shot: str, src: str, nbytes: int, seconds: float, result: str, error: str):
+    def file_done(self, shot: str, src: str, nbytes: int, seconds: float, result: str, error: str,
+                  checksum: str = "", verified: bool = False):
         self.files += 1
         if error:
             self.errors += 1
@@ -1167,7 +1136,7 @@ class RunRecorder:
             self.bytes += nbytes
         mbps = nbytes / seconds / 1048576 if (result == "copied" and seconds > 0) else 0.0
         self._fw.writerow([time.strftime("%H:%M:%S"), shot, src, nbytes, f"{seconds:.3f}",
-                           f"{mbps:.2f}", result, error])
+                           f"{mbps:.2f}", result, error, checksum, int(bool(verified))])
         self._files.flush()
 
     def shot_done(self, name: str, result: str, seconds: float):
@@ -2573,6 +2542,8 @@ class MainWindow(QMainWindow):
         self._preview_timer.timeout.connect(self._run_preview_search)
         self._scanning = False
         self._running = False
+        self._failed_jobs: list = []
+        self._shot_started_map: dict[int, float] = {}
         self._kitsu_client = kitsu_client.KitsuClient()
         self._kitsu_config: dict = {}
         self._kitsu_project_id: str = ""
@@ -2780,12 +2751,27 @@ class MainWindow(QMainWindow):
         mv.addWidget(self.chk_sound)
         mv.addWidget(self.chk_sound_16)
         mv.addLayout(vol_row)
+        verify_row = QHBoxLayout()
+        self.chk_verify = QCheckBox("VERIFY")
+        self.chk_verify.setToolTip("Verify destination checksum after copying each file")
+        self.cmb_hash = QComboBox()
+        self.cmb_hash.addItems(["CRC32", "BLAKE2b", "SHA256"])
+        self.cmb_hash.setToolTip("Checksum algorithm used when VERIFY is enabled")
+        self.chk_verify.toggled.connect(lambda _=False: self._update_controls())
+        verify_row.addWidget(self.chk_verify)
+        verify_row.addWidget(self.cmb_hash, 1)
+        mv.addLayout(verify_row)
         thread_row = QHBoxLayout()
-        thread_row.addWidget(QLabel("THREADS / SHOT"))
+        thread_row.addWidget(QLabel("THREADS"))
+        self.chk_auto_threads = QCheckBox("AUTO")
+        self.chk_auto_threads.setChecked(True)
+        self.chk_auto_threads.setToolTip("Auto-detect same disk / distinct disks / network for optimal threads")
+        self.chk_auto_threads.toggled.connect(lambda _=False: self._update_controls())
         self.spin_threads = QSpinBox()
         self.spin_threads.setRange(1, 16)
         self.spin_threads.setValue(MAX_WORKERS)
-        self.spin_threads.setToolTip("Parallel file copies per shot. Try 8-16 for network drives.")
+        self.spin_threads.setToolTip("Parallel file copies when AUTO is unchecked. Try 8-16 for network drives.")
+        thread_row.addWidget(self.chk_auto_threads)
         thread_row.addWidget(self.spin_threads)
         mv.addLayout(thread_row)
         mv.addStretch(1)
@@ -2800,8 +2786,14 @@ class MainWindow(QMainWindow):
         self.btn_start = self._action_button("START")
         self.btn_pause = self._action_button("PAUSE")
         self.btn_stop = self._action_button("STOP")
+        self.btn_retry_failed = QPushButton("RETRY FAILED (0)")
+        self.btn_retry_failed.setMinimumHeight(32)
+        self.btn_retry_failed.setVisible(False)
+        self.btn_retry_failed.setStyleSheet("font-weight: bold; color: #ff9f43;")
+        self.btn_retry_failed.clicked.connect(self.on_retry_failed)
         for b in (self.btn_start, self.btn_pause, self.btn_stop):
             av.addWidget(b)
+        av.addWidget(self.btn_retry_failed)
         av.addStretch(1)
         row.addWidget(actions_box, 0)
         self.btn_start.clicked.connect(self.on_start)
@@ -3078,11 +3070,16 @@ class MainWindow(QMainWindow):
         self.btn_swap.setEnabled(not self._running)
         consistent = self.chk_consistent_path.isChecked()
         for w in (self.copy_edit, self.paste_edit, self.copy_btn, self.paste_btn,
-                  self.spin_threads, self.chk_consistent_path,
+                  self.chk_auto_threads, self.chk_verify, self.chk_consistent_path,
                   self.chk_skip, self.chk_overwrite, self.chk_skip_sys,
                   self.chk_sound, self.chk_sound_16, self.slider_vol,
                   *self.scan_checks.values()):
             w.setEnabled(not self._running)
+        self.spin_threads.setEnabled(not self._running and not self.chk_auto_threads.isChecked())
+        self.cmb_hash.setEnabled(not self._running and self.chk_verify.isChecked())
+        self.btn_retry_failed.setVisible(bool(self._failed_jobs))
+        self.btn_retry_failed.setEnabled(not busy and bool(self._failed_jobs))
+        self.btn_retry_failed.setText(f"RETRY FAILED ({len(self._failed_jobs)})")
         self.chk_dailies.setEnabled(not self._running and not consistent)
         self._update_kitsu_publish_controls()
 
@@ -3633,8 +3630,24 @@ class MainWindow(QMainWindow):
         if index is not None and index < len(self.shots):
             _, dst_path = self._shot_source_and_dest(self.shots[index], src_path=src_path)
 
+        selected_indices = []
+        for sel in self.tree.selectedItems():
+            t = sel.parent() or sel
+            idx = t.data(COL_NAME, ROLE_INDEX)
+            if idx is not None and idx < len(self.shots) and idx not in selected_indices:
+                selected_indices.append(idx)
+        if not selected_indices and index is not None and index < len(self.shots):
+            selected_indices.append(index)
+
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
+        act_refresh = menu.addAction("Refresh Status")
+        act_refresh.setToolTip("Reset shot status so it can be copied again")
+        act_refresh.setEnabled(bool(selected_indices) and not self._busy())
+        act_refresh.triggered.connect(
+            lambda _=False, idxs=list(selected_indices): self.refresh_shots_status(idxs)
+        )
+        menu.addSeparator()
         act_open_src = menu.addAction("Open Source")
         act_open_dst = menu.addAction("Open Destination")
         act_copy = menu.addAction("Copy path")
@@ -3707,9 +3720,12 @@ class MainWindow(QMainWindow):
         self.recorder = None
 
     def _on_file_done(self, index: int, src: str, nbytes: int, seconds: float,
-                      result: str, error: str):
+                      result: str, error: str, checksum: str = "", verified: bool = False):
         if self.recorder is not None and index < len(self.shots):
-            self.recorder.file_done(self.shots[index].name, src, nbytes, seconds, result, error)
+            self.recorder.file_done(
+                self.shots[index].name, src, nbytes, seconds, result, error,
+                checksum=checksum, verified=verified,
+            )
 
     def show_about(self):
         AboutDialog(self).exec()
@@ -3760,6 +3776,27 @@ class MainWindow(QMainWindow):
             res.source = str(self._copy_from() or folder.parent)
             shot.scan = res
         self._queue_kitsu_publish_update(shot)
+
+    def refresh_shots_status(self, indices: list[int]):
+        if self._busy():
+            return
+        refreshed = []
+        for idx in indices:
+            if not (0 <= idx < len(self.shots)):
+                continue
+            shot = self.shots[idx]
+            shot.state = "scanned" if shot.scan is not None else "new"
+            shot.done = 0
+            shot.force_overwrite = False
+            if shot.scan is not None and shot.scan.copied:
+                shot.scan.copied = False
+            self._refresh_row(idx)
+            refreshed.append(shot.name)
+        if refreshed:
+            self._apply_tree_filter()
+            self._update_controls()
+            preview = ", ".join(refreshed[:5]) + ("..." if len(refreshed) > 5 else "")
+            self.log(f"Refreshed status for {len(refreshed)} shot(s): {preview}")
 
     def set_force_copy(self, index: int, checked: bool):
         shot = self.shots[index]
@@ -3987,29 +4024,91 @@ class MainWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
 
+        self._launch_copy_worker(plans, total, mode, overwrite_all, dailies, copy_from, paste_to)
+
+    def _launch_copy_worker(self, plans, total: int, mode: str, overwrite_all: bool,
+                            dailies: str, copy_from: Path | None, paste_to: Path | None):
+        self._failed_jobs = []
+        self._shot_started_map.clear()
         self.progress.setRange(0, max(total, 1))
         self.progress.setValue(0)
-        self.worker = CopyWorker(plans, self.io, self.spin_threads.value())
+        self.progress.setFormat("%v / %m files")
+        threads = 0 if self.chk_auto_threads.isChecked() else self.spin_threads.value()
+        verify = self.chk_verify.isChecked()
+        hash_kind = self.cmb_hash.currentText().strip().lower() if verify else copy_engine.HASH_NONE
+
+        self._start_recording(
+            mode=mode,
+            threads=threads or "auto",
+            overwrite=overwrite_all,
+            dailies=dailies,
+            copy_from=str(copy_from or ""),
+            paste_to=str(paste_to or ""),
+            shots=len(plans),
+            files_planned=total,
+            exts=list(self.scan_config[2]) if self.scan_config else [],
+            skip_system=self.chk_skip_sys.isChecked(),
+            verify=verify,
+            hash_kind=hash_kind,
+        )
+        journal_path = (self.recorder.dir / "transfer_journal.jsonl") if self.recorder else None
+        self.worker = CopyWorker(
+            plans,
+            self.io,
+            threads,
+            verify=verify,
+            hash_kind=hash_kind,
+            src_root=copy_from,
+            dst_root=paste_to,
+            journal_path=journal_path,
+        )
         self.worker.shot_started.connect(self._on_shot_started)
-        self.worker.shot_progress.connect(self._on_shot_progress)
         self.worker.shot_finished.connect(self._on_shot_finished)
-        self.worker.overall.connect(self.progress.setValue)
+        self.worker.snapshot_updated.connect(self._on_snapshot)
         self.worker.log.connect(self.log)
         self.worker.file_done.connect(self._on_file_done)
-        self._start_recording(mode=mode, threads=self.spin_threads.value(),
-                              overwrite=overwrite_all, dailies=dailies,
-                              copy_from=str(copy_from), paste_to=str(paste_to),
-                              shots=len(plans), files_planned=total,
-                              exts=list(self.scan_config[2]),
-                              skip_system=self.chk_skip_sys.isChecked())
         self.worker.finished.connect(self._on_worker_finished)
         self._running = True
         self._progress_block = None
         self.btn_pause.setText("PAUSE")
         self._update_controls()
         self._sfx.play("start")
-        self.log(f"Start {mode}: {len(plans)} shot(s), {total} file(s)")
+        topo = self.worker.topology
+        self.log(
+            f"Start {mode}: {len(plans)} shot(s), {total} file(s) "
+            f"[topology={topo.kind}, threads={self.worker.engine.threads}"
+            + (f", verify={hash_kind.upper()}" if verify else "")
+            + "]"
+        )
         self.worker.start()
+
+    def on_retry_failed(self):
+        if self._busy() or not self._failed_jobs:
+            return
+        grouped: dict[int, list[tuple[Path, Path]]] = {}
+        overwrites: dict[int, bool] = {}
+        for fj in self._failed_jobs:
+            grouped.setdefault(fj.shot_index, []).append((fj.src, fj.dst))
+            overwrites[fj.shot_index] = fj.overwrite or overwrites.get(fj.shot_index, False)
+        plans = []
+        total = 0
+        for idx, jobs in grouped.items():
+            if idx < len(self.shots):
+                plans.append((idx, self.shots[idx].frames, jobs, overwrites[idx]))
+                total += len(jobs)
+        if not plans:
+            self._failed_jobs = []
+            self._update_controls()
+            return
+        self._launch_copy_worker(
+            plans,
+            total,
+            self.current_mode,
+            self.chk_overwrite.isChecked(),
+            "",
+            self._copy_from(),
+            self._paste_to(),
+        )
 
     def on_pause(self):
         if not self._running or self.worker is None:
@@ -4045,9 +4144,20 @@ class MainWindow(QMainWindow):
         cursor.setCharFormat(QTextCharFormat())     # progress text is never coloured
         cursor.insertText(f"{self._progress_stamp}  {text}")
 
+    @staticmethod
+    def _format_eta(seconds: float | None) -> str:
+        if seconds is None or seconds < 0:
+            return "--:--"
+        s = int(seconds)
+        h, rem = divmod(s, 3600)
+        m, sec = divmod(rem, 60)
+        return f"{h:d}:{m:02d}:{sec:02d}" if h else f"{m:02d}:{sec:02d}"
+
     def _on_shot_started(self, index: int, total: int):
         shot = self.shots[index]
-        self._shot_started_at = time.time()
+        now = time.time()
+        self._shot_started_at = now
+        self._shot_started_map[index] = now
         shot.state = "copying"
         shot.done = 0
         self._refresh_row(index)
@@ -4060,26 +4170,39 @@ class MainWindow(QMainWindow):
         else:
             self._set_log_line(self._progress_block, f"{self._progress_prefix} (0/{total} file(s))")
 
-    def _on_shot_progress(self, index: int, done: int):
-        shot = self.shots[index]
-        shot.done = done
-        self._refresh_row(index)
-        self._set_log_line(self._progress_block,
-                           f"{self._progress_prefix} ({done}/{self._progress_total} file(s))")
+    def _on_snapshot(self, snap: copy_engine.TransferSnapshot):
+        self.progress.setValue(snap.done_files)
+        if snap.reconnecting:
+            self.progress.setFormat(f"%v / %m files • RECONNECTING ({snap.reconnect_reason})")
+        elif snap.rate_mb_s > 0.05:
+            eta_str = self._format_eta(snap.eta_seconds)
+            self.progress.setFormat(f"%v / %m files • {snap.rate_mb_s:.1f} MB/s • ETA {eta_str}")
+        else:
+            self.progress.setFormat("%v / %m files")
+
+        for idx, done in snap.shot_done.items():
+            if idx < len(self.shots) and self.shots[idx].done != done:
+                self.shots[idx].done = done
+                self._refresh_row(idx)
+
+        if self._progress_block is not None and self._progress_block.isValid():
+            self._set_log_line(
+                self._progress_block,
+                f"Progress: {snap.done_files}/{snap.total_files} file(s)"
+                + (f" ({snap.failed_count} failed)" if snap.failed_count else ""),
+            )
 
     def _on_shot_finished(self, index: int, result: str):
         shot = self.shots[index]
         if self.recorder is not None:
-            self.recorder.shot_done(shot.name, result, time.time() - self._shot_started_at)
+            started = self._shot_started_map.get(index, self._shot_started_at)
+            self.recorder.shot_done(shot.name, result, time.time() - started)
         shot.state = result
         if result == "done":
             shot.force_overwrite = False
         elif result == "partial":
             shot.force_overwrite = True
         self._refresh_row(index)
-        label = {"done": "done", "partial": "stopped", "error": "finished with errors"}.get(result, result)
-        self._set_log_line(self._progress_block,
-                           f"{self._progress_prefix} ({shot.done}/{self._progress_total} file(s)) - {label}")
         if (
             result == "done"
             and self.current_mode == MODE_PUBLISH
@@ -4146,11 +4269,18 @@ class MainWindow(QMainWindow):
 
     def _on_worker_finished(self):
         stopped = self.worker.stop_event.is_set() if self.worker else False
+        self._failed_jobs = list(self.worker.failed_jobs) if self.worker else []
         self._finish_recording("stopped" if stopped else "finished")
         self._running = False
+        self.progress.setFormat("%v / %m files")
         if not stopped:
             self._sfx.play("done")
-        self.log("Stopped by user." if stopped else "All shots finished.")
+        if stopped:
+            self.log("Stopped by user.")
+        elif self._failed_jobs:
+            self.log(f"Finished with {len(self._failed_jobs)} failed file(s). Click RETRY FAILED to retry.", C_ORANGE)
+        else:
+            self.log("All shots finished.")
         self.refresh_tree()
         self._update_controls()
 
@@ -4184,7 +4314,10 @@ class MainWindow(QMainWindow):
             "v_splitter": self.v_splitter.sizes(),
             "overwrite": self.chk_overwrite.isChecked(),
             "skip_system": self.chk_skip_sys.isChecked(),
+            "auto_threads": self.chk_auto_threads.isChecked(),
             "threads": self.spin_threads.value(),
+            "verify": self.chk_verify.isChecked(),
+            "hash_kind": self.cmb_hash.currentText(),
             "geometry": bytes(self.saveGeometry().toBase64()).decode("ascii"),
             "kitsu": self._kitsu_config,
             "kitsu_project_id": self._kitsu_project_id,
@@ -4267,7 +4400,13 @@ class MainWindow(QMainWindow):
         if isinstance(data.get("v_splitter"), list) and len(data["v_splitter"]) == 2:
             self.v_splitter.setSizes([int(x) for x in data["v_splitter"]])
         self.chk_skip_sys.setChecked(bool(data.get("skip_system", True)))
+        self.chk_auto_threads.setChecked(bool(data.get("auto_threads", True)))
         self.spin_threads.setValue(int(data.get("threads", MAX_WORKERS)))
+        self.chk_verify.setChecked(bool(data.get("verify", False)))
+        saved_hash = str(data.get("hash_kind", "CRC32"))
+        idx_hash = self.cmb_hash.findText(saved_hash)
+        if idx_hash >= 0:
+            self.cmb_hash.setCurrentIndex(idx_hash)
         if data.get("overwrite"):
             self.chk_overwrite.setChecked(True)
         else:
@@ -4321,6 +4460,9 @@ class MainWindow(QMainWindow):
             self.worker.stop_event.set()
             self.worker.pause_event.clear()
             self.worker.wait(10000)
+        for pw in list(self._kitsu_pub_workers):
+            if pw.isRunning():
+                pw.wait(3000)
         self._finish_recording("closed")
         self.save_session()
         event.accept()
