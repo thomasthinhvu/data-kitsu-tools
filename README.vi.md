@@ -97,6 +97,7 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-11-30]
+  - **Version 2.3.3:** thêm nút **Paste** in đậm (**Bold**) vào menu chuột phải của `SHOTS LIST` (kể cả khi chuột phải vào vùng trống) để nhận mọi loại dữ liệu từ clipboard (node `Write` từ Nuke, folder, bảng, văn bản hoặc ảnh chụp màn hình).
   - **Version 2.3.2:** khi paste node `Write` từ Nuke mà shot đã có sẵn trong `SHOTS LIST`, tự động làm mới trạng thái (`refresh_shots_status`) của shot đó để sẵn sàng copy lại.
   - **Version 2.3.1:** thêm tính năng **paste node `Write` từ Nuke (`Ctrl+V`)** (`parse_nuke_write_shots` trong `shot_import.py`) để tự tách tên shot từ dòng `file "..."` và thêm trực tiếp vào `SHOTS LIST` (tự đếm frame và điền `COPY FROM` nếu thư mục tồn tại).
   - **Version 2.3:** thêm **Refresh Status** ở hàng đầu tiên trong menu chuột phải của `SHOTS LIST` (hỗ trợ chọn 1 hoặc nhiều shot) để làm mới trạng thái các shot đã hoàn thành/gạch ngang để có thể copy lại.

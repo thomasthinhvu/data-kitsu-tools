@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.3.2"
+APP_VERSION = "2.3.3"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -3208,7 +3208,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, APP_NAME, f"Could not read {path.name}:\n{exc}")
 
-    def paste_from_clipboard(self):
+    def paste_from_clipboard(self, from_tree: bool = False):
         focus = QApplication.focusWidget()
         mime = QApplication.clipboard().mimeData()
         if mime is None:
@@ -3236,7 +3236,7 @@ class MainWindow(QMainWindow):
                     QMessageBox.critical(self, APP_NAME, f"Could not read clipboard image:\n{exc}")
             return
 
-        if isinstance(focus, (QLineEdit, QPlainTextEdit, QSpinBox)):
+        if not from_tree and isinstance(focus, (QLineEdit, QPlainTextEdit, QSpinBox)):
             if hasattr(focus, "paste"):
                 focus.paste()
             return
@@ -3652,9 +3652,23 @@ class MainWindow(QMainWindow):
             dst_path = base / shot.name
         return src_path, dst_path
 
+    def _add_paste_action(self, menu: QMenu):
+        act_paste = menu.addAction("Paste")
+        paste_font = act_paste.font()
+        paste_font.setBold(True)
+        act_paste.setFont(paste_font)
+        act_paste.setToolTip("Paste shot list, Nuke Write node, folders, or screenshot from clipboard (Ctrl+V)")
+        act_paste.setEnabled(not self._busy())
+        act_paste.triggered.connect(lambda _=False: self.paste_from_clipboard(from_tree=True))
+        return act_paste
+
     def on_tree_context_menu(self, pos):
         item = self.tree.itemAt(pos)
         if item is None:
+            menu = QMenu(self)
+            menu.setToolTipsVisible(True)
+            self._add_paste_action(menu)
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
             return
         if not item.isSelected():
             self.tree.clearSelection()
@@ -3684,6 +3698,7 @@ class MainWindow(QMainWindow):
             lambda _=False, idxs=list(selected_indices): self.refresh_shots_status(idxs)
         )
         menu.addSeparator()
+        self._add_paste_action(menu)
         act_open_src = menu.addAction("Open Source")
         act_open_dst = menu.addAction("Open Destination")
         act_copy = menu.addAction("Copy path")
