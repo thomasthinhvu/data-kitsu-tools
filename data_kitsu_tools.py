@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.3"
+APP_VERSION = "2.3.1"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -3250,6 +3250,33 @@ class MainWindow(QMainWindow):
         if mime.hasText():
             text = mime.text()
             if not text.strip():
+                return
+            nuke_recs = shot_import.parse_nuke_write_shots(text)
+            if nuke_recs:
+                if self._busy():
+                    self.log("Cannot import Nuke Write node while scanning or copying.")
+                    return
+                new_shots = []
+                for rec in nuke_recs:
+                    shot_dir = Path(rec["shot_dir"])
+                    frames = rec.get("frames")
+                    if shot_dir.is_dir():
+                        if not self.copy_edit.text().strip():
+                            self.copy_edit.setText(str(shot_dir.parent))
+                        direct_cnt = len(direct_files(shot_dir, (), True))
+                        if direct_cnt > 0:
+                            frames = direct_cnt
+                        else:
+                            sub_counts = [
+                                len(direct_files(Path(dp) / d, (), True))
+                                for dp, dns, _ in os.walk(shot_dir)
+                                for d in dns
+                                if not is_system_name(d)
+                            ]
+                            best_sub = max(sub_counts, default=0)
+                            frames = best_sub if best_sub > 0 else None
+                    new_shots.append(Shot(name=rec["name"], frames=frames, seq=rec.get("seq", "")))
+                self._apply_loaded_shots(new_shots, replace=False, source_desc="Nuke Write Node")
                 return
             tab_rows = [
                 [c.strip() for c in ln.split("\t")]

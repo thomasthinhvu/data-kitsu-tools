@@ -115,7 +115,33 @@ def run_tests():
 
     test_naming_rules()
     test_reel_tag_and_publish()
+    test_nuke_write_paste()
     print("ALL CORE TESTS PASSED")
+
+
+def test_nuke_write_paste():
+    import shot_import
+    nuke_txt = '''set cut_paste_input [stack 0]
+version 13.0 v6
+push $cut_paste_input
+Write {
+channels all
+file "E:/_2026/F_HHCC/FROM VFX/TRAILER_TRL/HHCC_TRL_0120/HHCC_TRL_0120_Tom_comp_v06/HHCC_TRL_0120_Tom_comp_v06.%04d.exr"
+colorspace rec709
+name AutoWrite1
+addUserKnob {1 fileName l filepath}
+fileName Y:/_2026/HoangHau/03_Production/Shots/TRAILER/TRL/0120/Renders/2dRender/Tom-comp/v08/TRL-0120_Tom-comp_v08.###.exr
+}'''
+    recs = shot_import.parse_nuke_write_shots(nuke_txt)
+    assert len(recs) == 1, recs
+    assert recs[0]["name"] == "HHCC_TRL_0120", recs[0]
+    # Direct versioned folder without grandparent shot folder
+    nuke_txt2 = 'Write {\n file "D:/VFX/SC05/HHCC_SC05_030_v02/HHCC_SC05_030_v02.%04d.exr"\n}'
+    recs2 = shot_import.parse_nuke_write_shots(nuke_txt2)
+    assert len(recs2) == 1 and recs2[0]["name"] == "HHCC_SC05_030", recs2
+    # Non-nuke text should return []
+    assert shot_import.parse_nuke_write_shots("HHCC_SC07_010 24") == []
+    print("nuke write paste test passed")
 
 
 def test_naming_rules():

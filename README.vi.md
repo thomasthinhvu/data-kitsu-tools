@@ -97,6 +97,7 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-11-30]
+  - **Version 2.3.1:** thêm tính năng **paste node `Write` từ Nuke (`Ctrl+V`)** (`parse_nuke_write_shots` trong `shot_import.py`) để tự tách tên shot từ dòng `file "..."` và thêm trực tiếp vào `SHOTS LIST` (tự đếm frame và điền `COPY FROM` nếu thư mục tồn tại).
   - **Version 2.3:** thêm **Refresh Status** ở hàng đầu tiên trong menu chuột phải của `SHOTS LIST` (hỗ trợ chọn 1 hoặc nhiều shot) để làm mới trạng thái các shot đã hoàn thành/gạch ngang để có thể copy lại.
 - [26-11-27]
   - **Version 2.2:**

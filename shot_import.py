@@ -411,6 +411,61 @@ def parse_shots_from_text(text: str) -> list[dict]:
     return records
 
 
+_NUKE_WRITE_HINT_RE = re.compile(r"(?m)^\s*(?:Write\s*\{|set\s+cut_paste_input\b|version\s+\d+\.\d+)")
+_NUKE_FILE_KNOB_RE = re.compile(r'^\s*file\s+(?:"([^"]+)"|([^\s{}]+))\s*$', re.MULTILINE)
+_NUKE_VER_DIR_RE = re.compile(r"^v\d+$", re.IGNORECASE)
+_NUKE_VER_SUFFIX_RE = re.compile(r"_v\d+$", re.IGNORECASE)
+
+
+def parse_nuke_write_shots(text: str) -> list[dict]:
+    """Extract shot records from pasted Nuke Write node script text.
+
+    Looks for ``file "..."`` lines inside Nuke script text and derives the shot
+    name from the output folder hierarchy (e.g.
+    ``.../HHCC_TRL_0120/HHCC_TRL_0120_Tom_comp_v06/file.%04d.exr`` ->
+    ``HHCC_TRL_0120``).
+    """
+    if not text or not _NUKE_WRITE_HINT_RE.search(text):
+        return []
+
+    records: list[dict] = []
+    seen: set[str] = set()
+    for m in _NUKE_FILE_KNOB_RE.finditer(text):
+        raw_path = (m.group(1) or m.group(2) or "").strip()
+        if not raw_path or raw_path.startswith("["):
+            continue
+        norm = raw_path.replace("\\", "/")
+        p = Path(norm)
+        parent = p.parent
+        grandparent = parent.parent
+        parent_name = parent.name
+        gp_name = grandparent.name
+
+        if gp_name and (
+            _NUKE_VER_DIR_RE.match(parent_name)
+            or parent_name.lower().startswith(gp_name.lower() + "_")
+            or parent_name.lower().startswith(gp_name.lower() + "-")
+        ):
+            shot_name = gp_name
+            shot_dir = grandparent
+        else:
+            shot_name = _NUKE_VER_SUFFIX_RE.sub("", parent_name) or p.stem.split(".")[0]
+            shot_dir = parent
+
+        shot_name = shot_name.strip()
+        if not shot_name or shot_name in seen or "/" in shot_name or "\\" in shot_name:
+            continue
+        seen.add(shot_name)
+        records.append({
+            "name": shot_name,
+            "frames": None,
+            "seq": "",
+            "file_path": raw_path,
+            "shot_dir": str(shot_dir),
+        })
+    return records
+
+
 def _col_letters_to_index(ref: str) -> int:
     letters = "".join(ch for ch in ref if ch.isalpha()).upper()
     idx = 0

@@ -89,6 +89,7 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-11-30]
+  - **Version 2.3.1:** added **Nuke Write node paste (`Ctrl+V`)** support (`parse_nuke_write_shots` in `shot_import.py`) to extract shot names directly from `file "..."` knobs and append them to `SHOTS LIST` (auto-counting frames and filling `COPY FROM` if available).
   - **Version 2.3:** added **Refresh Status** at the top of the shot list right-click context menu (supporting single and multi-selection) to reset completed/struck-through or copied shots so they can be copied again.
 - [26-11-27]
   - **Version 2.2:**
