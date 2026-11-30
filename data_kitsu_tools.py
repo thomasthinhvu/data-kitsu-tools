@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.3.2"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -3256,6 +3256,8 @@ class MainWindow(QMainWindow):
                 if self._busy():
                     self.log("Cannot import Nuke Write node while scanning or copying.")
                     return
+                existing_by_name = {s.name: i for i, s in enumerate(self.shots)}
+                to_refresh: list[int] = []
                 new_shots = []
                 for rec in nuke_recs:
                     shot_dir = Path(rec["shot_dir"])
@@ -3275,8 +3277,15 @@ class MainWindow(QMainWindow):
                             ]
                             best_sub = max(sub_counts, default=0)
                             frames = best_sub if best_sub > 0 else None
-                    new_shots.append(Shot(name=rec["name"], frames=frames, seq=rec.get("seq", "")))
-                self._apply_loaded_shots(new_shots, replace=False, source_desc="Nuke Write Node")
+                    idx = existing_by_name.get(rec["name"])
+                    if idx is not None:
+                        to_refresh.append(idx)
+                    else:
+                        new_shots.append(Shot(name=rec["name"], frames=frames, seq=rec.get("seq", "")))
+                if to_refresh:
+                    self.refresh_shots_status(to_refresh)
+                if new_shots:
+                    self._apply_loaded_shots(new_shots, replace=False, source_desc="Nuke Write Node")
                 return
             tab_rows = [
                 [c.strip() for c in ln.split("\t")]
