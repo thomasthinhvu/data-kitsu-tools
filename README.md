@@ -88,6 +88,10 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-02]
+  - **Version 2.4:**
+    - **Live selected-shot path preview:** selecting any shot (or variant row) in `SHOTS LIST` dynamically updates the `COPY FROM` and `PASTE TO` preview paths to reflect that shot.
+    - **Kitsu `Prepare` column & `Approved` status:** added a `Prepare` target checkbox row above `Compositing` and included `Approved` in all Kitsu publish status dropdowns (saved per session and per Kitsu project preset).
 - [26-11-30]
   - **Version 2.3.3:** added a bold **Paste** action to the `SHOTS LIST` right-click context menu (including empty-area right-click) to import any supported clipboard data (Nuke `Write` nodes, folders, tables, text, or screenshots).
   - **Version 2.3.2:** pasting a Nuke `Write` node for a shot already in `SHOTS LIST` now automatically refreshes that shot's status (`refresh_shots_status`) so it is ready to copy again.

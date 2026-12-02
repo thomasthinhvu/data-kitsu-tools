@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.3.3"
+APP_VERSION = "2.4"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -2665,6 +2665,26 @@ class MainWindow(QMainWindow):
         )
         sv.addWidget(self.chk_kitsu_mp4)
 
+        kitsu_target_row0 = QHBoxLayout()
+        kitsu_target_row0.setSpacing(4)
+        self.chk_kitsu_target0 = QCheckBox()
+        self.chk_kitsu_target0.setChecked(False)
+        self.chk_kitsu_target0.setToolTip("Enable/disable updating the Prepare column status on PUBLISH")
+        self.chk_kitsu_target0.toggled.connect(self._update_kitsu_publish_controls)
+        self.cmb_kitsu_task0 = QComboBox()
+        self.cmb_kitsu_task0.setEditable(True)
+        self.cmb_kitsu_task0.addItem("Prepare")
+        self.cmb_kitsu_task0.setToolTip("Prepare Kitsu task/department column")
+        self.cmb_kitsu_status0 = QComboBox()
+        self.cmb_kitsu_status0.setEditable(True)
+        self.cmb_kitsu_status0.addItems(["Approved", "ĐợiCheck"])
+        self.cmb_kitsu_status0.setToolTip("Target Kitsu status for Prepare after PUBLISH")
+        kitsu_target_row0.addWidget(self.chk_kitsu_target0)
+        kitsu_target_row0.addWidget(self.cmb_kitsu_task0, 1)
+        kitsu_target_row0.addWidget(QLabel("→"))
+        kitsu_target_row0.addWidget(self.cmb_kitsu_status0, 1)
+        sv.addLayout(kitsu_target_row0)
+
         kitsu_target_row = QHBoxLayout()
         kitsu_target_row.setSpacing(4)
         self.chk_kitsu_target1 = QCheckBox()
@@ -2677,7 +2697,7 @@ class MainWindow(QMainWindow):
         self.cmb_kitsu_task.setToolTip("Target Kitsu task/department column")
         self.cmb_kitsu_status = QComboBox()
         self.cmb_kitsu_status.setEditable(True)
-        self.cmb_kitsu_status.addItem("ĐợiCheck")
+        self.cmb_kitsu_status.addItems(["ĐợiCheck", "Approved"])
         self.cmb_kitsu_status.setToolTip("Target Kitsu status after PUBLISH")
         kitsu_target_row.addWidget(self.chk_kitsu_target1)
         kitsu_target_row.addWidget(self.cmb_kitsu_task, 1)
@@ -2697,7 +2717,7 @@ class MainWindow(QMainWindow):
         self.cmb_kitsu_task2.setToolTip("Second target Kitsu task/department column")
         self.cmb_kitsu_status2 = QComboBox()
         self.cmb_kitsu_status2.setEditable(True)
-        self.cmb_kitsu_status2.addItem("ĐợiCheck")
+        self.cmb_kitsu_status2.addItems(["ĐợiCheck", "Approved"])
         self.cmb_kitsu_status2.setToolTip("Second target Kitsu status after PUBLISH")
         kitsu_target_row2.addWidget(self.chk_kitsu_target2)
         kitsu_target_row2.addWidget(self.cmb_kitsu_task2, 1)
@@ -2857,6 +2877,7 @@ class MainWindow(QMainWindow):
         self.tree.dropped.connect(self.on_tree_dropped)
         self.tree.itemExpanded.connect(self._on_expanded)
         self.tree.itemCollapsed.connect(self._on_collapsed)
+        self.tree.itemSelectionChanged.connect(self._update_previews)
         header = self.tree.header()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
@@ -2984,8 +3005,11 @@ class MainWindow(QMainWindow):
         active = (not self._running) and (not self.chk_consistent_path.isChecked())
         self.chk_kitsu_publish.setEnabled(active)
         sub = active and self.chk_kitsu_publish.isChecked()
-        for w in (self.chk_kitsu_mp4, self.chk_kitsu_target1, self.chk_kitsu_target2):
+        for w in (self.chk_kitsu_mp4, self.chk_kitsu_target0, self.chk_kitsu_target1, self.chk_kitsu_target2):
             w.setEnabled(sub)
+        sub0 = sub and self.chk_kitsu_target0.isChecked()
+        for w in (self.cmb_kitsu_task0, self.cmb_kitsu_status0):
+            w.setEnabled(sub0)
         sub1 = sub and self.chk_kitsu_target1.isChecked()
         for w in (self.cmb_kitsu_task, self.cmb_kitsu_status):
             w.setEnabled(sub1)
@@ -3327,11 +3351,16 @@ class MainWindow(QMainWindow):
             cmb.blockSignals(False)
 
         if task_types:
+            _refill(self.cmb_kitsu_task0, task_types, "Prepare")
             _refill(self.cmb_kitsu_task, task_types, "Compositing")
             _refill(self.cmb_kitsu_task2, task_types, "Rendering")
         if task_statuses:
-            _refill(self.cmb_kitsu_status, task_statuses, "ĐợiCheck")
-            _refill(self.cmb_kitsu_status2, task_statuses, "ĐợiCheck")
+            statuses_with_approved = list(task_statuses)
+            if not any(s.lower() == "approved" for s in statuses_with_approved):
+                statuses_with_approved.append("Approved")
+            _refill(self.cmb_kitsu_status0, statuses_with_approved, "Approved")
+            _refill(self.cmb_kitsu_status, statuses_with_approved, "ĐợiCheck")
+            _refill(self.cmb_kitsu_status2, statuses_with_approved, "ĐợiCheck")
 
     def _save_current_project_preset(self):
         pid = self._kitsu_project_id
@@ -3345,12 +3374,12 @@ class MainWindow(QMainWindow):
             "dailies": self.chk_dailies.isChecked(),
             "kitsu_publish": self.chk_kitsu_publish.isChecked(),
             "kitsu_upload_mp4": self.chk_kitsu_mp4.isChecked(),
+            "kitsu_target0_enabled": self.chk_kitsu_target0.isChecked(),
+            "kitsu_task_type0": self.cmb_kitsu_task0.currentText().strip(),
+            "kitsu_status0": self.cmb_kitsu_status0.currentText().strip(),
             "kitsu_target1_enabled": self.chk_kitsu_target1.isChecked(),
             "kitsu_task_type": self.cmb_kitsu_task.currentText().strip(),
             "kitsu_status": self.cmb_kitsu_status.currentText().strip(),
-            "kitsu_target2_enabled": self.chk_kitsu_target2.isChecked(),
-            "kitsu_task_type2": self.cmb_kitsu_task2.currentText().strip(),
-            "kitsu_status2": self.cmb_kitsu_status2.currentText().strip(),
             "kitsu_target2_enabled": self.chk_kitsu_target2.isChecked(),
             "kitsu_task_type2": self.cmb_kitsu_task2.currentText().strip(),
             "kitsu_status2": self.cmb_kitsu_status2.currentText().strip(),
@@ -3375,6 +3404,12 @@ class MainWindow(QMainWindow):
             self.chk_kitsu_publish.setChecked(bool(preset["kitsu_publish"]))
         if "kitsu_upload_mp4" in preset:
             self.chk_kitsu_mp4.setChecked(bool(preset["kitsu_upload_mp4"]))
+        if "kitsu_target0_enabled" in preset:
+            self.chk_kitsu_target0.setChecked(bool(preset["kitsu_target0_enabled"]))
+        if preset.get("kitsu_task_type0"):
+            self.cmb_kitsu_task0.setEditText(preset["kitsu_task_type0"])
+        if preset.get("kitsu_status0"):
+            self.cmb_kitsu_status0.setEditText(preset["kitsu_status0"])
         if "kitsu_target1_enabled" in preset:
             self.chk_kitsu_target1.setChecked(bool(preset["kitsu_target1_enabled"]))
         if preset.get("kitsu_task_type"):
@@ -4281,6 +4316,11 @@ class MainWindow(QMainWindow):
             return
 
         targets: list[tuple[str, str]] = []
+        if self.chk_kitsu_target0.isChecked():
+            t0 = self.cmb_kitsu_task0.currentText().strip()
+            s0 = self.cmb_kitsu_status0.currentText().strip()
+            if t0 and s0:
+                targets.append((t0, s0))
         if self.chk_kitsu_target1.isChecked():
             t1 = self.cmb_kitsu_task.currentText().strip()
             s1 = self.cmb_kitsu_status.currentText().strip()
@@ -4353,6 +4393,9 @@ class MainWindow(QMainWindow):
             "dailies": self.chk_dailies.isChecked(),
             "kitsu_publish": self.chk_kitsu_publish.isChecked(),
             "kitsu_upload_mp4": self.chk_kitsu_mp4.isChecked(),
+            "kitsu_target0_enabled": self.chk_kitsu_target0.isChecked(),
+            "kitsu_task_type0": self.cmb_kitsu_task0.currentText().strip(),
+            "kitsu_status0": self.cmb_kitsu_status0.currentText().strip(),
             "kitsu_target1_enabled": self.chk_kitsu_target1.isChecked(),
             "kitsu_task_type": self.cmb_kitsu_task.currentText().strip(),
             "kitsu_status": self.cmb_kitsu_status.currentText().strip(),
@@ -4415,6 +4458,11 @@ class MainWindow(QMainWindow):
         self.chk_dailies.setChecked(bool(data.get("dailies", False)))
         self.chk_kitsu_publish.setChecked(bool(data.get("kitsu_publish", True)))
         self.chk_kitsu_mp4.setChecked(bool(data.get("kitsu_upload_mp4", True)))
+        self.chk_kitsu_target0.setChecked(bool(data.get("kitsu_target0_enabled", False)))
+        if data.get("kitsu_task_type0"):
+            self.cmb_kitsu_task0.setEditText(str(data["kitsu_task_type0"]))
+        if data.get("kitsu_status0"):
+            self.cmb_kitsu_status0.setEditText(str(data["kitsu_status0"]))
         self.chk_kitsu_target1.setChecked(bool(data.get("kitsu_target1_enabled", True)))
         if data.get("kitsu_task_type"):
             self.cmb_kitsu_task.setEditText(str(data["kitsu_task_type"]))
@@ -4507,10 +4555,18 @@ class MainWindow(QMainWindow):
         return True
 
     def closeEvent(self, event):
+        for tmr in (self._io_timer, self._autosave, self._preview_timer):
+            if tmr is not None and tmr.isActive():
+                tmr.stop()
         if self._running and self.worker is not None:
             self.worker.stop_event.set()
             self.worker.pause_event.clear()
             self.worker.wait(10000)
+        for extra_w in (self.scan_worker, self._preview_worker):
+            if extra_w is not None and extra_w.isRunning():
+                extra_w.requestInterruption()
+                extra_w.quit()
+                extra_w.wait(2000)
         for pw in list(self._kitsu_pub_workers):
             if pw.isRunning():
                 pw.wait(3000)
@@ -4530,16 +4586,28 @@ class MainWindow(QMainWindow):
     def _schedule_preview_search(self):
         self._preview_timer.start(400)      # debounce while the user is typing
 
+    def _preview_shot_index(self) -> int | None:
+        selected = self.tree.selectedItems()
+        item = selected[0] if selected else self.tree.currentItem()
+        if item is not None:
+            top = item.parent() or item
+            idx = top.data(COL_NAME, ROLE_INDEX)
+            if idx is not None and 0 <= idx < len(self.shots):
+                return idx
+        return None
+
     def _run_preview_search(self):
         copy_from = self._copy_from()
         if self._busy() or copy_from is None or not copy_from.is_dir() or not self.shots:
             return
-        key = (str(copy_from), self.shots[0].name)
+        sel_idx = self._preview_shot_index()
+        target_shot = self.shots[sel_idx] if sel_idx is not None else self.shots[0]
+        key = (str(copy_from), target_shot.name)
         if key in self._preview_cache:
             return
         if self._preview_worker is not None and self._preview_worker.isRunning():
             return                          # the finished worker will trigger the next search
-        self._preview_worker = PreviewWorker(copy_from, self.shots[0].name,
+        self._preview_worker = PreviewWorker(copy_from, target_shot.name,
                                              [s.name for s in self.shots])
         self._preview_worker.found.connect(self._on_preview_found)
         self._preview_worker.start()
@@ -4553,15 +4621,24 @@ class MainWindow(QMainWindow):
         paste_to = self._paste_to()
         mode = self.current_mode
         dailies = self._dailies_name() if (mode == MODE_PUBLISH and self.chk_dailies.isChecked()) else ""
-        sample = next((s for s in self.shots if s.scan and s.scan.units), None)
-        name = self.shots[0].name if self.shots else ""
+        sel_idx = self._preview_shot_index()
+        if sel_idx is not None:
+            target_shot = self.shots[sel_idx]
+            sample = target_shot if (target_shot.scan and target_shot.scan.units) else None
+            name = target_shot.name
+        else:
+            sample = next((s for s in self.shots if s.scan and s.scan.units), None)
+            name = sample.name if sample else (self.shots[0].name if self.shots else "")
 
-        # Full path of the sample shot folder in the source
+        # Full path of the selected/sample shot folder in the source
         found = None
         src_warn = ""
-        if sample:
+        selected = self.tree.selectedItems()
+        if selected and selected[0].parent() is not None:
+            found = self._item_path(selected[0])
+        if found is None and sample:
             found = sample.scan.units[0].path
-        elif copy_from and name and copy_from.is_dir():
+        elif found is None and copy_from and name and copy_from.is_dir():
             key = (str(copy_from), name)
             if key in self._preview_cache:
                 found = self._preview_cache[key]

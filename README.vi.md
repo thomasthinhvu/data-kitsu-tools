@@ -96,6 +96,10 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-02]
+  - **Version 2.4:**
+    - **Xem trước đường dẫn theo shot đang chọn:** mỗi khi chọn 1 shot (hoặc dòng variant) bên `SHOTS LIST`, đường dẫn tạm đoán ở `COPY FROM` và `PASTE TO` tự động đổi theo shot đó.
+    - **Cột `Prepare` Kitsu & trạng thái `Approved`:** thêm dòng checkbox cho cột `Prepare` đặt phía trên `Compositing` và bổ sung tuỳ chọn `Approved` vào các menu chọn trạng thái Kitsu (lưu theo phiên làm việc và preset từng Project).
 - [26-11-30]
   - **Version 2.3.3:** thêm nút **Paste** in đậm (**Bold**) vào menu chuột phải của `SHOTS LIST` (kể cả khi chuột phải vào vùng trống) để nhận mọi loại dữ liệu từ clipboard (node `Write` từ Nuke, folder, bảng, văn bản hoặc ảnh chụp màn hình).
   - **Version 2.3.2:** khi paste node `Write` từ Nuke mà shot đã có sẵn trong `SHOTS LIST`, tự động làm mới trạng thái (`refresh_shots_status`) của shot đó để sẵn sàng copy lại.
