@@ -97,6 +97,7 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-03]
+  - **Version 2.5.1:** sửa lỗi `SyntaxError` do dư dòng `else:` trong `MainWindow.__init__`, đồng bộ Kitsu Docker SSO, và thêm `.ipc_port.json` vào `.gitignore`.
   - **Version 2.5:** sửa fallback tách tên shot từ `output_path` trong `add_external_shots`, và sửa lỗi nút `Publish` bên `JKrender+` không tự mở app Data Kitsu Tools khi chạy trong Nuke (hỗ trợ WindowsApps Python, `.venv`, và xóa các biến môi trường `PYTHONHOME`/`QT_*` của Nuke khi spawn).
 - [26-12-02]
   - **Version 2.4:**

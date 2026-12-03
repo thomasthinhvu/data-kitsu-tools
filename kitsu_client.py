@@ -81,6 +81,23 @@ def _sort_by_name(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(items, key=lambda x: str(x.get("name") or "").lower())
 
 
+def probe_kitsu_docker_session(timeout: float = 0.08) -> dict[str, Any] | None:
+    """Query KITSU DOCKER's local SSO endpoint if running; return session dict or None."""
+    url = os.environ.get("KITSU_DOCKER_SESSION_URL", "").strip() or "http://127.0.0.1:47900/api/kitsu/session"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(data, dict) and data.get("authenticated") and data.get("gateway_api_url"):
+                return data
+    except Exception:
+        pass
+    return None
+
+
 class KitsuClient:
     """Minimal REST client for Kitsu / Zou ``/api`` endpoints."""
 

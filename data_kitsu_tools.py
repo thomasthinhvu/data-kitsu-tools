@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.5"
+APP_VERSION = "2.5.1"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -2559,6 +2559,8 @@ class MainWindow(QMainWindow):
         if self.restore_session():
             self.log(f"Previous session restored: {len(self.shots)} shot(s)")
         else:
+            self._apply_kitsu_docker_sso()
+            self._update_kitsu_badge()
             self.log(f"{APP_NAME} {APP_VERSION} ready. Drop a CSV file to start.")
         self._autosave = QTimer(self)
         self._autosave.timeout.connect(self.save_session)
@@ -4440,6 +4442,27 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             self.log(f"Could not save session: {exc}")
 
+    def _apply_kitsu_docker_sso(self) -> bool:
+        sso = kitsu_client.probe_kitsu_docker_session()
+        if not sso:
+            return False
+        try:
+            self._kitsu_client.set_host(sso["gateway_api_url"], verify_ssl=True)
+            self._kitsu_client.set_token(
+                {
+                    "access_token": sso.get("access_token", ""),
+                    "refresh_token": sso.get("refresh_token", ""),
+                }
+            )
+            self._kitsu_client.user = sso.get("user") if isinstance(sso.get("user"), dict) else None
+            if sso.get("url"):
+                self._kitsu_config["url"] = str(sso["url"])
+            if sso.get("active_project_id"):
+                self._kitsu_project_id = str(sso["active_project_id"])
+            return True
+        except Exception:
+            return False
+
     def restore_session(self) -> bool:
         path = session_file()
         if not path.exists():
@@ -4542,7 +4565,8 @@ class MainWindow(QMainWindow):
         kitsu_cfg = data.get("kitsu")
         if isinstance(kitsu_cfg, dict):
             self._kitsu_config = kitsu_cfg
-            if kitsu_cfg.get("url") and kitsu_cfg.get("session_tokens"):
+        if not self._apply_kitsu_docker_sso():
+            if isinstance(kitsu_cfg, dict) and kitsu_cfg.get("url") and kitsu_cfg.get("session_tokens"):
                 try:
                     self._kitsu_client.set_host(
                         kitsu_cfg["url"],
@@ -4551,7 +4575,8 @@ class MainWindow(QMainWindow):
                     self._kitsu_client.set_token(kitsu_cfg["session_tokens"])
                 except Exception:
                     pass
-        self._kitsu_project_id = str(data.get("kitsu_project_id") or self._kitsu_config.get("project_id") or "")
+        if not self._kitsu_project_id:
+            self._kitsu_project_id = str(data.get("kitsu_project_id") or self._kitsu_config.get("project_id") or "")
         self._update_kitsu_badge()
         self.refresh_tree()
         self._update_previews()
