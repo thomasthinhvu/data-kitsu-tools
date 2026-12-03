@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.4"
+APP_VERSION = "2.5"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -2565,6 +2565,9 @@ class MainWindow(QMainWindow):
         self._autosave.start(20000)         # save every 20 seconds
         self._paste_shortcut = QShortcut(QKeySequence.StandardKey.Paste, self)
         self._paste_shortcut.activated.connect(self.paste_from_clipboard)
+        self._ipc_server = None
+        self._ipc_port_file = Path(__file__).resolve().parent / ".ipc_port.json"
+        self._start_ipc_server()
 
     # ---------- layout ----------
     def _build_ui(self):
@@ -4554,6 +4557,96 @@ class MainWindow(QMainWindow):
         self._update_previews()
         return True
 
+    def _start_ipc_server(self):
+        try:
+            from PySide6.QtNetwork import QHostAddress, QTcpServer
+            srv = QTcpServer(self)
+            if srv.listen(QHostAddress.SpecialAddress.LocalHost, 0):
+                srv.newConnection.connect(self._on_ipc_connection)
+                self._ipc_server = srv
+                self._ipc_port_file.write_text(
+                    json.dumps({"pid": os.getpid(), "port": srv.serverPort()}),
+                    encoding="utf-8",
+                )
+        except Exception:
+            self._ipc_server = None
+
+    def _on_ipc_connection(self):
+        if self._ipc_server is None:
+            return
+        while self._ipc_server.hasPendingConnections():
+            sock = self._ipc_server.nextPendingConnection()
+            sock._buf = bytearray()
+            sock.readyRead.connect(lambda s=sock: self._on_ipc_data(s))
+
+    def _on_ipc_data(self, sock):
+        sock._buf.extend(bytes(sock.readAll()))
+        if b"\n" not in sock._buf:
+            return
+        try:
+            msg = json.loads(bytes(sock._buf).decode("utf-8", errors="replace"))
+            shots = msg.get("shots") or []
+            if msg.get("action") == "add_shots" and shots:
+                QTimer.singleShot(0, lambda items=shots: self.add_external_shots(items))
+            sock.write(b"OK\n")
+        except Exception as exc:
+            sock.write(("ERROR %s\n" % exc).encode("utf-8"))
+        sock.flush()
+        sock.disconnectFromHost()
+
+    def add_external_shots(self, records: list):
+        """Append or refresh shots sent externally (e.g. from JKrender+ Publish)."""
+        if self._busy():
+            self.log("Cannot import external shots while scanning or copying.", C_ORANGE)
+            return
+        existing_by_name = {s.name: i for i, s in enumerate(self.shots)}
+        to_refresh: list[int] = []
+        new_shots: list[Shot] = []
+
+        for rec in records:
+            out_path = str(rec.get("output_path") or "").strip()
+            parsed_name = ""
+            parsed_dir = ""
+            if out_path:
+                nuke_recs = shot_import.parse_nuke_write_shots(f'Write {{\n file "{out_path}"\n}}')
+                if nuke_recs:
+                    parsed_name = nuke_recs[0].get("name", "")
+                    parsed_dir = nuke_recs[0].get("shot_dir", "")
+
+            name = str(rec.get("name") or parsed_name or "").strip()
+            if not name:
+                continue
+            shot_dir_str = str(rec.get("shot_dir") or parsed_dir or "").strip()
+            copy_from_str = str(rec.get("copy_from") or "").strip()
+            if not copy_from_str and shot_dir_str:
+                copy_from_str = str(Path(shot_dir_str).parent)
+            if copy_from_str and not self.copy_edit.text().strip() and os.path.isdir(copy_from_str):
+                self.copy_edit.setText(copy_from_str)
+
+            frames = rec.get("frames")
+            if frames is not None:
+                try:
+                    frames = int(frames)
+                except (TypeError, ValueError):
+                    frames = None
+
+            idx = existing_by_name.get(name)
+            if idx is not None:
+                to_refresh.append(idx)
+            else:
+                new_shots.append(Shot(name=name, frames=frames, seq=str(rec.get("seq") or "")))
+                existing_by_name[name] = len(self.shots) + len(new_shots) - 1
+
+        if to_refresh:
+            self.refresh_shots_status(to_refresh)
+        if new_shots:
+            self._apply_loaded_shots(new_shots, replace=False, source_desc="JKrender+")
+
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
     def closeEvent(self, event):
         for tmr in (self._io_timer, self._autosave, self._preview_timer):
             if tmr is not None and tmr.isActive():
@@ -4572,6 +4665,16 @@ class MainWindow(QMainWindow):
                 pw.wait(3000)
         self._finish_recording("closed")
         self.save_session()
+        if getattr(self, "_ipc_server", None) is not None:
+            try:
+                self._ipc_server.close()
+            except Exception:
+                pass
+        try:
+            if getattr(self, "_ipc_port_file", None) and self._ipc_port_file.is_file():
+                self._ipc_port_file.unlink()
+        except OSError:
+            pass
         event.accept()
 
     # ---------- path previews ----------
@@ -4701,6 +4804,17 @@ def main():
     apply_dark_theme(app)
     window = MainWindow()
     window.show()
+    if "--add-shots" in sys.argv:
+        try:
+            idx = sys.argv.index("--add-shots")
+            json_path = Path(sys.argv[idx + 1])
+            if json_path.is_file():
+                data = json.loads(json_path.read_text(encoding="utf-8"))
+                shots = data.get("shots") or []
+                if shots:
+                    QTimer.singleShot(150, lambda items=shots: window.add_external_shots(items))
+        except Exception as exc:
+            window.log(f"Could not load --add-shots payload: {exc}", C_ORANGE)
     sys.exit(app.exec())
 
 
