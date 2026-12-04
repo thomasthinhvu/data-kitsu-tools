@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import copy_engine  # noqa: E402
+import openrv_bridge  # noqa: E402
 import qc_inspector  # noqa: E402
 import shot_import  # noqa: E402
 
@@ -95,6 +96,47 @@ def test_burn_in_vf():
     print("  [PASS] ffmpeg slate burn-in filter builder")
 
 
+def test_openrv_bridge(tmp: Path):
+    seq_dir = tmp / "rv_seq"
+    seq_dir.mkdir(parents=True)
+    files = []
+    for f in range(1001, 1006):
+        p = seq_dir / f"shot_comp_{f:04d}.exr"
+        p.write_bytes(b"exr")
+        files.append(p)
+    src_str = openrv_bridge.build_rv_source_for_folder(seq_dir, files)
+    assert "1001-1005####.exr" in src_str, src_str
+
+    mov_dir = tmp / "rv_mov"
+    mov_dir.mkdir(parents=True)
+    mov = mov_dir / "shot_v01.mov"
+    mov.write_bytes(b"mov")
+    assert openrv_bridge.build_rv_source_for_folder(mov_dir, [mov]) == str(mov)
+
+    fake_rv = tmp / "rv.exe"
+    fake_rv.write_bytes(b"exe")
+    from unittest import mock
+    with mock.patch("subprocess.Popen") as m_popen:
+        openrv_bridge.launch_openrv(str(fake_rv), [src_str, str(mov)], fps=25.0, wipe=True)
+        cmd = m_popen.call_args[0][0]
+        assert "-fps" in cmd and "25" in cmd and "-wipe" in cmd and "-play" in cmd, cmd
+    print("  [PASS] openrv_bridge sequence pattern & wipe launch")
+
+
+def test_bandwidth_throttler(tmp: Path):
+    import threading
+    import time
+    limiter = copy_engine._BandwidthLimiter(mb_per_sec=10.0)
+    stop = threading.Event()
+    t0 = time.monotonic()
+    # First burst consumes bucket; second 2MB request should sleep ~0.2s
+    limiter.throttle(10 * copy_engine.MB, stop)
+    limiter.throttle(2 * copy_engine.MB, stop)
+    dt = time.monotonic() - t0
+    assert dt >= 0.15, f"Expected throttle delay >= 0.15s, got {dt:.3f}s"
+    print(f"  [PASS] bandwidth throttler ({dt:.2f}s for 2 MB @ 10 MB/s)")
+
+
 def run_all():
     tmp = Path(tempfile.mkdtemp(prefix="dkt_mythic_"))
     try:
@@ -103,6 +145,8 @@ def run_all():
         test_smart_version_compare(tmp)
         test_multi_destination_mirror(tmp)
         test_burn_in_vf()
+        test_openrv_bridge(tmp)
+        test_bandwidth_throttler(tmp)
         print("ALL MYTHIC FEATURE TESTS PASSED")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -97,6 +97,10 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-04]
+  - **Version 2.6.4:**
+    - **Tích hợp OpenRV (`openrv_bridge.py`):** nhấp đúp vào shot hoặc chuột phải chọn **`Open in RV`** (hỗ trợ mở nhiều shot thành playlist) và **`Compare in RV (Wipe Source vs Dest)`** (`-wipe`).
+    - **Nút bánh răng Settings (`⚙`) & Giao diện 3 tầng gọn gàng:** thêm nút **`⚙`** cạnh `INFO` (`SettingsDialog` gồm 3 tab OpenRV, Copy Engine/Bandwidth/Mirror, Audio/Automation/OCR) và sắp xếp lại giao diện chính theo luồng **`1. Source & Destination` → `2. Scan & Kitsu Publish` → `3. Transfer & Actions`**.
+    - **Tính năng Siêu Cấp:** thêm **Giới hạn băng thông I/O** (`copy_engine.py`), **thanh đo dung lượng trống trực tiếp** dưới `PASTE TO`, **QuickLook xem nhanh (`Space`)**, và **`Move to Top` (ưu tiên hàng đợi)**.
   - **Version 2.6.3:**
     - **Phát hiện trùng version ở nhiều đường dẫn khác nhau:** khi `SCAN` phát hiện cùng một `_vNN` cao nhất nằm ở từ 2 thư mục nguồn trở lên (nghi ngờ render nhầm đường dẫn), app tự động thêm cả các đường dẫn đó vào `SHOTS LIST`, gắn nhãn `(dup 1/N)`, tô **màu đỏ** (`duplicate_warning`) và tạm chặn copy cho tới khi bạn kiểm tra hoặc bật `Force copy`.
   - **Version 2.6.2:**

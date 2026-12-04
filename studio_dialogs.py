@@ -7,10 +7,14 @@ import csv
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
@@ -18,12 +22,20 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSlider,
+    QSpinBox,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
+import openrv_bridge
+import qc_inspector
+import shot_import
 
 
 class BatchKitsuUpdateDialog(QDialog):
@@ -254,3 +266,246 @@ class StudioHealthDialog(QDialog):
         btn_close = QPushButton("Close")
         btn_close.clicked.connect(self.accept)
         lay.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+
+
+class SettingsDialog(QDialog):
+    """Unified Settings dialog (Gear icon) for OpenRV, Copy Engine, Audio, Automation & OCR."""
+
+    def __init__(self, current: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Settings")
+        self.resize(560, 380)
+        self._current = dict(current)
+
+        lay = QVBoxLayout(self)
+        tabs = QTabWidget()
+        lay.addWidget(tabs, 1)
+
+        # --- Tab 1: OpenRV & Playback ---
+        rv_tab = QWidget()
+        rv_form = QFormLayout(rv_tab)
+        rv_row = QHBoxLayout()
+        self.e_rv_exe = QLineEdit(str(current.get("openrv_exe") or ""))
+        self.e_rv_exe.setPlaceholderText("Path to rv.exe / OpenRV executable")
+        btn_rv_browse = QPushButton("Browse...")
+        btn_rv_browse.clicked.connect(self._browse_rv)
+        btn_rv_detect = QPushButton("Auto-Detect")
+        btn_rv_detect.clicked.connect(self._detect_rv)
+        btn_rv_test = QPushButton("Test")
+        btn_rv_test.clicked.connect(self._test_rv)
+        rv_row.addWidget(self.e_rv_exe, 1)
+        rv_row.addWidget(btn_rv_detect)
+        rv_row.addWidget(btn_rv_browse)
+        rv_row.addWidget(btn_rv_test)
+
+        self.spin_rv_fps = QDoubleSpinBox()
+        self.spin_rv_fps.setRange(1.0, 120.0)
+        self.spin_rv_fps.setDecimals(2)
+        self.spin_rv_fps.setValue(float(current.get("rv_fps") or 24.0))
+
+        self.cmb_dbl_action = QComboBox()
+        self.cmb_dbl_action.addItem("Open in OpenRV", "openrv")
+        self.cmb_dbl_action.addItem("QuickLook Preview (Space)", "quicklook")
+        self.cmb_dbl_action.addItem("Open Source Folder", "source")
+        dbl_val = str(current.get("double_click_action") or "openrv")
+        idx_dbl = self.cmb_dbl_action.findData(dbl_val)
+        if idx_dbl >= 0:
+            self.cmb_dbl_action.setCurrentIndex(idx_dbl)
+
+        rv_form.addRow("OpenRV Executable:", rv_row)
+        rv_form.addRow("Default Playback FPS:", self.spin_rv_fps)
+        rv_form.addRow("Double-Click Shot:", self.cmb_dbl_action)
+        tabs.addTab(rv_tab, "OpenRV && Playback")
+
+        # --- Tab 2: Copy Engine & Storage ---
+        cp_tab = QWidget()
+        cp_form = QFormLayout(cp_tab)
+
+        self.chk_mirror = QCheckBox("Enable Multi-Destination Mirror (read once, write twice)")
+        self.chk_mirror.setChecked(bool(current.get("mirror_enabled", False)))
+        mir_row = QHBoxLayout()
+        self.e_mirror = QLineEdit(str(current.get("mirror_to") or ""))
+        self.e_mirror.setPlaceholderText("Second destination folder...")
+        btn_mir = QPushButton("Browse...")
+        btn_mir.clicked.connect(self._browse_mirror)
+        mir_row.addWidget(self.e_mirror, 1)
+        mir_row.addWidget(btn_mir)
+
+        self.cmb_bw = QComboBox()
+        for label, val in (
+            ("Unlimited", 0.0),
+            ("50 MB/s (Background)", 50.0),
+            ("100 MB/s (1GbE Safe)", 100.0),
+            ("250 MB/s", 250.0),
+            ("500 MB/s", 500.0),
+        ):
+            self.cmb_bw.addItem(label, val)
+        bw_val = float(current.get("bandwidth_mb_s") or 0.0)
+        idx_bw = self.cmb_bw.findData(bw_val)
+        if idx_bw >= 0:
+            self.cmb_bw.setCurrentIndex(idx_bw)
+
+        self.chk_skip_sys = QCheckBox("Skip OS metadata files (.DS_Store, Thumbs.db, ._*)")
+        self.chk_skip_sys.setChecked(bool(current.get("skip_system", True)))
+
+        self.chk_strict_fsync = QCheckBox("Strict fsync per file (slower, maximum power-loss safety)")
+        self.chk_strict_fsync.setChecked(bool(current.get("strict_fsync", False)))
+
+        cp_form.addRow(self.chk_mirror)
+        cp_form.addRow("Mirror Folder:", mir_row)
+        cp_form.addRow("Bandwidth Limit:", self.cmb_bw)
+        cp_form.addRow(self.chk_skip_sys)
+        cp_form.addRow(self.chk_strict_fsync)
+        tabs.addTab(cp_tab, "Copy Engine && Storage")
+
+        # --- Tab 3: Audio, Automation & OCR ---
+        au_tab = QWidget()
+        au_form = QFormLayout(au_tab)
+
+        self.cmb_sound = QComboBox()
+        self.cmb_sound.addItem("8-Bit Retro SFX", "8bit")
+        self.cmb_sound.addItem("16-Bit Retro SFX", "16bit")
+        self.cmb_sound.addItem("Muted (Off)", "off")
+        sm_val = str(current.get("sound_mode") or "8bit")
+        idx_sm = self.cmb_sound.findData(sm_val)
+        if idx_sm >= 0:
+            self.cmb_sound.setCurrentIndex(idx_sm)
+
+        vol_row = QHBoxLayout()
+        self.slider_vol = QSlider(Qt.Orientation.Horizontal)
+        self.slider_vol.setRange(0, 100)
+        self.slider_vol.setValue(int(current.get("sound_volume", 70)))
+        self.lbl_vol = QLabel(f"{self.slider_vol.value()}%")
+        self.slider_vol.valueChanged.connect(lambda v: self.lbl_vol.setText(f"{v}%"))
+        vol_row.addWidget(self.slider_vol, 1)
+        vol_row.addWidget(self.lbl_vol)
+
+        self.chk_watch = QCheckBox("Watch COPY FROM every 5s and auto-rescan")
+        self.chk_watch.setChecked(bool(current.get("watch_folder", False)))
+
+        self.chk_auto_pub = QCheckBox("Auto-Scan & Copy when shots arrive from JKrender+ IPC")
+        self.chk_auto_pub.setChecked(bool(current.get("auto_publish_ipc", False)))
+
+        self.e_gemini = QLineEdit(str(current.get("gemini_api_key") or ""))
+        self.e_gemini.setEchoMode(QLineEdit.EchoMode.Password)
+        self.e_gemini.setPlaceholderText("Optional Gemini API key for screenshot OCR")
+
+        au_form.addRow("Sound Mode:", self.cmb_sound)
+        au_form.addRow("Volume:", vol_row)
+        au_form.addRow(self.chk_watch)
+        au_form.addRow(self.chk_auto_pub)
+        au_form.addRow("Gemini OCR Key:", self.e_gemini)
+        tabs.addTab(au_tab, "Audio, Automation && OCR")
+
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+
+    def _browse_rv(self):
+        filt = "Executables (*.exe);;All Files (*)" if Path(".").anchor else "All Files (*)"
+        path, _ = QFileDialog.getOpenFileName(self, "Select OpenRV Executable", self.e_rv_exe.text(), filt)
+        if path:
+            self.e_rv_exe.setText(path)
+
+    def _detect_rv(self):
+        found = openrv_bridge.discover_openrv_executables()
+        if not found:
+            QMessageBox.information(self, "OpenRV", "No OpenRV executable was found automatically.")
+            return
+        self.e_rv_exe.setText(found[0])
+
+    def _test_rv(self):
+        exe = self.e_rv_exe.text().strip()
+        if not exe or not Path(exe).is_file():
+            QMessageBox.warning(self, "OpenRV", "Please select a valid OpenRV executable first.")
+            return
+        QMessageBox.information(self, "OpenRV", f"OpenRV executable found:\n{exe}")
+
+    def _browse_mirror(self):
+        folder = QFileDialog.getExistingDirectory(self, "Select Mirror Folder", self.e_mirror.text())
+        if folder:
+            self.e_mirror.setText(folder)
+
+    def export_settings(self) -> dict:
+        return {
+            "openrv_exe": self.e_rv_exe.text().strip(),
+            "rv_fps": float(self.spin_rv_fps.value()),
+            "double_click_action": self.cmb_dbl_action.currentData() or "openrv",
+            "mirror_enabled": self.chk_mirror.isChecked(),
+            "mirror_to": self.e_mirror.text().strip(),
+            "bandwidth_mb_s": float(self.cmb_bw.currentData() or 0.0),
+            "skip_system": self.chk_skip_sys.isChecked(),
+            "strict_fsync": self.chk_strict_fsync.isChecked(),
+            "sound_mode": self.cmb_sound.currentData() or "8bit",
+            "sound_volume": int(self.slider_vol.value()),
+            "watch_folder": self.chk_watch.isChecked(),
+            "auto_publish_ipc": self.chk_auto_pub.isChecked(),
+            "gemini_api_key": self.e_gemini.text().strip(),
+        }
+
+
+class QuickLookDialog(QDialog):
+    """Spacebar QuickLook popup showing First / Middle / Last frame thumbnails + metadata."""
+
+    def __init__(self, shot_name: str, folder: Path, files: list[Path], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"QuickLook — {shot_name}")
+        self.resize(820, 380)
+        lay = QVBoxLayout(self)
+
+        thumbs_row = QHBoxLayout()
+        thumbs_row.setSpacing(8)
+        sorted_files = sorted((Path(f) for f in files if Path(f).is_file()), key=lambda p: p.name.lower())
+        picks = []
+        if sorted_files:
+            picks = [
+                ("First", sorted_files[0]),
+                ("Middle", sorted_files[len(sorted_files) // 2]),
+                ("Last", sorted_files[-1]),
+            ]
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="dkt_ql_") as td:
+            for idx_p, (tag, fpath) in enumerate(picks):
+                box = QVBoxLayout()
+                lbl_img = QLabel("No preview")
+                lbl_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                lbl_img.setFixedSize(250, 145)
+                lbl_img.setStyleSheet("background: #17191d; border: 1px solid #353942;")
+                jpg = shot_import.capture_first_frame_jpg([fpath], Path(td) / f"ql_{idx_p}.jpg")
+                if jpg and jpg.is_file():
+                    pm = QPixmap(str(jpg))
+                    if not pm.isNull():
+                        lbl_img.setPixmap(
+                            pm.scaled(248, 143, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                        )
+                lbl_cap = QLabel(f"{tag}: {fpath.name}")
+                lbl_cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                lbl_cap.setStyleSheet("font-size: 11px; color: #b8bec8;")
+                box.addWidget(lbl_img)
+                box.addWidget(lbl_cap)
+                thumbs_row.addLayout(box)
+        lay.addLayout(thumbs_row)
+
+        qc = qc_inspector.inspect_sequence_qc(sorted_files) if sorted_files else {"summary": "No files"}
+        total_bytes = sum(f.stat().st_size for f in sorted_files if f.exists())
+        mb = total_bytes / (1024 * 1024)
+        info = QLabel(
+            f"Folder: {folder}\n"
+            f"Files: {len(sorted_files)}   |   Total Size: {mb:.1f} MB   |   QC: {qc.get('summary', 'OK')}"
+        )
+        info.setWordWrap(True)
+        info.setStyleSheet("font-size: 12px; padding: 6px; background: #23252b; border-radius: 4px;")
+        lay.addWidget(info)
+
+        btn_close = QPushButton("Close (Space / Esc)")
+        btn_close.clicked.connect(self.accept)
+        lay.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Space:
+            self.accept()
+            return
+        super().keyPressEvent(event)

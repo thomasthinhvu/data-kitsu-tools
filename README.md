@@ -89,6 +89,10 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-04]
+  - **Version 2.6.4:**
+    - **OpenRV Integration (`openrv_bridge.py`):** double-click any shot or right-click **`Open in RV`** (supports multi-shot playlists) and **`Compare in RV (Wipe Source vs Dest)`** (`-wipe`) to launch OpenRV directly.
+    - **Gear Settings (`⚙`) & Clean 3-Tier Layout:** added the **`⚙`** Settings button next to `INFO` (`SettingsDialog` with OpenRV, Copy Engine/Bandwidth/Mirror, and Audio/Automation/OCR tabs) and redesigned the main window into a clean 3-tier workflow (`1. Source & Destination` → `2. Scan & Kitsu Publish` → `3. Transfer & Actions`).
+    - **God-Tier Additions:** added **Live Bandwidth Throttler** (`copy_engine.py`), **Live Disk Free-Space Gauge** under `PASTE TO`, **QuickLook Preview (`Space`)**, and **Move to Top (Priority)** queue reordering.
   - **Version 2.6.3:**
     - **Duplicate same-version location detection:** when `SCAN` finds the same highest `_vNN` in 2+ different source paths (possible accidental render to wrong folder), all locations are now added to `SHOTS LIST`, labeled `(dup 1/N)`, highlighted **red** (`duplicate_warning`), and held for review until `Force copy` or cleanup.
   - **Version 2.6.2:**

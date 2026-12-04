@@ -42,6 +42,7 @@ from PySide6.QtWidgets import QFrame
 from PySide6.QtWidgets import QTabWidget, QTextBrowser
 import copy_engine
 import kitsu_client
+import openrv_bridge
 import qc_inspector
 import retro_sfx
 import shot_import
@@ -57,7 +58,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.6.3"
+APP_VERSION = "2.6.4"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -1071,6 +1072,7 @@ class CopyWorker(QThread):
         src_root: Path | None = None,
         dst_root: Path | None = None,
         mirror_root: Path | None = None,
+        bandwidth_mb_s: float = 0.0,
         journal_path: Path | None = None,
     ):
         super().__init__()
@@ -1091,6 +1093,7 @@ class CopyWorker(QThread):
             src_root=src_root,
             dst_root=dst_root,
             mirror_root=mirror_root,
+            bandwidth_mb_s=bandwidth_mb_s,
             io_stats=self.io,
             journal_path=journal_path,
             on_shot_started=lambda *a: self._enqueue("shot_started", a),
@@ -1228,6 +1231,7 @@ class ShotTree(QTreeWidget):
     """SHOTS LIST. Accepts dropped folders (new shots) and CSV files (more shots)."""
     dropped = Signal(list)
     deletePressed = Signal()
+    spacePressed = Signal()
     emptyClicked = Signal()                 # user clicked the empty-list hint
 
     def __init__(self):
@@ -1259,6 +1263,9 @@ class ShotTree(QTreeWidget):
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Delete:
             self.deletePressed.emit()
+            return
+        if event.key() == Qt.Key.Key_Space:
+            self.spacePressed.emit()
             return
         super().keyPressEvent(event)
 
@@ -3153,6 +3160,18 @@ class MainWindow(QMainWindow):
         self._kitsu_pub_workers: list = []
         self._project_presets: dict[str, dict] = {}
         self._gemini_api_key: str = ""
+        self._openrv_exe: str = ""
+        self._rv_fps: float = 24.0
+        self._double_click_action: str = "openrv"
+        self._mirror_enabled: bool = False
+        self._mirror_to: str = ""
+        self._bandwidth_mb_s: float = 0.0
+        self._skip_system: bool = True
+        self._strict_fsync: bool = False
+        self._sound_mode: str = "8bit"
+        self._sound_volume: int = 70
+        self._watch_folder: bool = False
+        self._auto_publish_ipc: bool = False
         self._tree_filter: str = "all"
         self._sfx = retro_sfx.RetroSfx(self)
         self._build_ui()
@@ -3197,15 +3216,16 @@ class MainWindow(QMainWindow):
         left.setContentsMargins(0, 0, 4, 0)
         self.h_splitter.addWidget(left_widget)
 
-        paths_box = QGroupBox()
+        paths_box = QGroupBox("1. Source && Destination")
         grid = QGridLayout(paths_box)
+        grid.setSpacing(6)
         self.copy_edit = PathEdit("Drag a source folder here, or type the path")
         self.copy_btn = QPushButton("...")
-        self.copy_btn.setFixedWidth(44)
+        self.copy_btn.setFixedWidth(40)
         self.paste_edit = PathEdit("Drag a destination folder here, or type the path")
         self.paste_btn = QPushButton("...")
-        self.paste_btn.setFixedWidth(44)
-        path_height = self.copy_edit.sizeHint().height() * 2
+        self.paste_btn.setFixedWidth(40)
+        path_height = self.copy_edit.sizeHint().height() + 8
         for w in (self.copy_edit, self.paste_edit, self.copy_btn, self.paste_btn):
             w.setFixedHeight(path_height)
         self.path_history: list = []        # shared by COPY FROM and PASTE TO, newest first
@@ -3217,6 +3237,8 @@ class MainWindow(QMainWindow):
         self.paste_edit.committed.connect(self.remember_path)
         self.copy_preview = QLabel()
         self.paste_preview = QLabel()
+        self.disk_space_lbl = QLabel()
+        self.disk_space_lbl.setStyleSheet("font-size: 11px; color: #8a8f98;")
         for lab in (self.copy_preview, self.paste_preview):
             lab.setWordWrap(True)
             lab.setStyleSheet("font-size: 11px;")
@@ -3227,19 +3249,16 @@ class MainWindow(QMainWindow):
         grid.addWidget(QLabel("PASTE TO"), 2, 0)
         grid.addWidget(self.paste_edit, 2, 1)
         grid.addWidget(self.paste_btn, 2, 2)
-        grid.addWidget(self.paste_preview, 3, 1, 1, 2)
-        self.chk_mirror = QCheckBox("MIRROR TO")
-        self.chk_mirror.setToolTip("Multi-Destination Mirror: read source once and write to PASTE TO + MIRROR TO simultaneously")
-        self.chk_mirror.toggled.connect(lambda _=False: self._update_controls())
-        self.mirror_edit = PathEdit("Optional second destination folder (mirror)")
-        self.mirror_btn = QPushButton("...")
-        self.mirror_btn.setFixedWidth(44)
-        self.mirror_btn.clicked.connect(lambda: self.browse_dir(self.mirror_edit))
-        grid.addWidget(self.chk_mirror, 4, 0)
-        grid.addWidget(self.mirror_edit, 4, 1)
-        grid.addWidget(self.mirror_btn, 4, 2)
+        dst_meta = QHBoxLayout()
+        dst_meta.setSpacing(8)
+        dst_meta.addWidget(self.paste_preview, 1)
+        dst_meta.addWidget(self.disk_space_lbl, 0, Qt.AlignmentFlag.AlignRight)
+        grid.addLayout(dst_meta, 3, 1, 1, 2)
+        self.status_badges_lbl = QLabel("")
+        self.status_badges_lbl.setStyleSheet("font-size: 10px; color: #ff9f43;")
+        grid.addWidget(self.status_badges_lbl, 4, 1, 1, 2)
         self.btn_swap = QPushButton("⇅")
-        self.btn_swap.setFixedSize(36, path_height * 2 + 18)
+        self.btn_swap.setFixedSize(36, path_height * 2 + 16)
         self.btn_swap.setStyleSheet("font-size: 16px; font-weight: bold;")
         self.btn_swap.setToolTip("Swap COPY FROM and PASTE TO paths")
         self.btn_swap.clicked.connect(self.swap_paths)
@@ -3250,14 +3269,14 @@ class MainWindow(QMainWindow):
         self.copy_btn.clicked.connect(lambda: self.browse_dir(self.copy_edit))
         self.paste_btn.clicked.connect(lambda: self.browse_dir(self.paste_edit))
 
+        # Tier 2: Scan & Kitsu Publish (two clean side-by-side boxes)
         row = QHBoxLayout()
-        row.setSpacing(12)
+        row.setSpacing(10)
         left.addLayout(row)
 
-        # Unified SCAN box (replaces separate LOCAL and PUBLISH buttons)
-        scan_box = QGroupBox()
+        scan_box = QGroupBox("2A. Scan && Files")
         sv = QVBoxLayout(scan_box)
-        sv.setSpacing(8)
+        sv.setSpacing(7)
         self.btn_scan = self._mode_button("SCAN")
         self.btn_scan.clicked.connect(lambda: self.start_scan(self._effective_mode()))
         sv.addWidget(self.btn_scan)
@@ -3266,7 +3285,7 @@ class MainWindow(QMainWindow):
         self.chk_dailies.toggled.connect(self._update_previews)
         sv.addWidget(self.chk_dailies)
 
-        self.chk_consistent_path = QCheckBox("Consitant path")
+        self.chk_consistent_path = QCheckBox("Consistent path")
         self.chk_consistent_path.setToolTip(
             "Preserve source folder & subpath structure (like LOCAL mode), "
             "mirroring subpaths from COPY FROM to PASTE TO."
@@ -3274,17 +3293,36 @@ class MainWindow(QMainWindow):
         self.chk_consistent_path.toggled.connect(self._on_consistent_toggled)
         sv.addWidget(self.chk_consistent_path)
 
+        self.chk_deep_qc = QCheckBox("DEEP QC (Headers)")
+        self.chk_deep_qc.setToolTip("Validate magic headers, 0-byte frames, and frame ranges during SCAN")
+        sv.addWidget(self.chk_deep_qc)
+
+        types_grid = QGridLayout()
+        types_grid.setSpacing(5)
+        self.scan_checks: dict = {}
+        for idx, key in enumerate(LOCAL_TYPE_KEYS):
+            cb = QCheckBox(key)
+            cb.setChecked(key == "EXR")
+            self.scan_checks[key] = cb
+            types_grid.addWidget(cb, idx // 2, idx % 2)
+        sv.addLayout(types_grid)
+        sv.addStretch(1)
+        row.addWidget(scan_box, 1)
+
+        kitsu_box = QGroupBox("2B. Kitsu Publish")
+        kv = QVBoxLayout(kitsu_box)
+        kv.setSpacing(7)
         self.chk_kitsu_publish = QCheckBox("UPDATE KITSU ON PUBLISH")
         self.chk_kitsu_publish.setChecked(True)
         self.chk_kitsu_publish.setToolTip(
             "After PUBLISH, update the selected Kitsu column & status, post destination path, and attach preview."
         )
         self.chk_kitsu_publish.toggled.connect(self._update_kitsu_publish_controls)
-        sv.addWidget(self.chk_kitsu_publish)
+        kv.addWidget(self.chk_kitsu_publish)
 
         mp4_row = QHBoxLayout()
         mp4_row.setSpacing(6)
-        self.chk_kitsu_mp4 = QCheckBox("UPLOAD MP4 PREVIEW")
+        self.chk_kitsu_mp4 = QCheckBox("MP4 PREVIEW")
         self.chk_kitsu_mp4.setChecked(True)
         self.chk_kitsu_mp4.setToolTip(
             "Encode published frames/movie to a lightweight MP4 via ffmpeg and upload as official Kitsu preview."
@@ -3293,7 +3331,7 @@ class MainWindow(QMainWindow):
         self.chk_kitsu_burnin.setToolTip("Overlay shot name, version, and frame counter onto MP4 preview")
         mp4_row.addWidget(self.chk_kitsu_mp4)
         mp4_row.addWidget(self.chk_kitsu_burnin)
-        sv.addLayout(mp4_row)
+        kv.addLayout(mp4_row)
 
         kitsu_target_row0 = QHBoxLayout()
         kitsu_target_row0.setSpacing(4)
@@ -3313,7 +3351,7 @@ class MainWindow(QMainWindow):
         kitsu_target_row0.addWidget(self.cmb_kitsu_task0, 1)
         kitsu_target_row0.addWidget(QLabel("→"))
         kitsu_target_row0.addWidget(self.cmb_kitsu_status0, 1)
-        sv.addLayout(kitsu_target_row0)
+        kv.addLayout(kitsu_target_row0)
 
         kitsu_target_row = QHBoxLayout()
         kitsu_target_row.setSpacing(4)
@@ -3333,7 +3371,7 @@ class MainWindow(QMainWindow):
         kitsu_target_row.addWidget(self.cmb_kitsu_task, 1)
         kitsu_target_row.addWidget(QLabel("→"))
         kitsu_target_row.addWidget(self.cmb_kitsu_status, 1)
-        sv.addLayout(kitsu_target_row)
+        kv.addLayout(kitsu_target_row)
 
         kitsu_target_row2 = QHBoxLayout()
         kitsu_target_row2.setSpacing(4)
@@ -3353,79 +3391,26 @@ class MainWindow(QMainWindow):
         kitsu_target_row2.addWidget(self.cmb_kitsu_task2, 1)
         kitsu_target_row2.addWidget(QLabel("→"))
         kitsu_target_row2.addWidget(self.cmb_kitsu_status2, 1)
-        sv.addLayout(kitsu_target_row2)
+        kv.addLayout(kitsu_target_row2)
+        kv.addStretch(1)
+        row.addWidget(kitsu_box, 1)
 
-        types_grid = QGridLayout()
-        types_grid.setSpacing(6)
-        self.scan_checks: dict = {}
-        for idx, key in enumerate(LOCAL_TYPE_KEYS):
-            cb = QCheckBox(key)
-            cb.setChecked(key == "EXR")
-            self.scan_checks[key] = cb
-            types_grid.addWidget(cb, idx // 2, idx % 2)
-        sv.addLayout(types_grid)
-        auto_row = QHBoxLayout()
-        auto_row.setSpacing(6)
-        self.chk_deep_qc = QCheckBox("DEEP QC")
-        self.chk_deep_qc.setToolTip("Validate magic headers, 0-byte frames, and frame ranges during SCAN")
-        self.chk_watch_folder = QCheckBox("WATCH")
-        self.chk_watch_folder.setToolTip("Watch COPY FROM every 5s and auto-rescan when new files arrive")
-        self.chk_watch_folder.toggled.connect(self._on_watch_toggled)
-        self.chk_auto_publish = QCheckBox("AUTO-PUBLISH IPC")
-        self.chk_auto_publish.setToolTip("Hands-free: auto-scan & auto-start copy when shots arrive from JKrender+")
-        auto_row.addWidget(self.chk_deep_qc)
-        auto_row.addWidget(self.chk_watch_folder)
-        auto_row.addWidget(self.chk_auto_publish)
-        sv.addLayout(auto_row)
-        sv.addStretch(1)
-        row.addWidget(scan_box, 1)
+        # Tier 3: Transfer & Actions
+        transfer_box = QGroupBox("3. Transfer && Actions")
+        tv = QVBoxLayout(transfer_box)
+        tv.setSpacing(8)
 
-        # COPY MODE box
-        mode_box = QGroupBox()
-        mv = QVBoxLayout(mode_box)
-        mv.setSpacing(10)
-        mode_title = QLabel("COPY MODE")
-        mode_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        mode_title.setStyleSheet("font-size: 14px; font-weight: bold;")
-        mv.addWidget(mode_title)
-        self.chk_skip = QCheckBox("SKIP MODE")
+        opt_row = QHBoxLayout()
+        opt_row.setSpacing(10)
+        self.chk_skip = QCheckBox("SKIP EXISTING")
         self.chk_skip.setChecked(True)
         self.chk_overwrite = QCheckBox("OVERWRITE")
-        self.chk_skip_sys = QCheckBox("SKIP SYSTEM FILES")
-        self.chk_skip_sys.setChecked(True)
-        self.chk_sound = QCheckBox("8-BIT SOUND")
-        self.chk_sound.setChecked(True)
-        self.chk_sound.toggled.connect(self._on_sound_8_toggled)
-        self.chk_sound_16 = QCheckBox("16-BIT SOUND")
-        self.chk_sound_16.toggled.connect(self._on_sound_16_toggled)
-        vol_row = QHBoxLayout()
-        vol_row.addWidget(QLabel("VOL"))
-        self.slider_vol = QSlider(Qt.Orientation.Horizontal)
-        self.slider_vol.setRange(0, 100)
-        self.slider_vol.setValue(70)
-        self.slider_vol.valueChanged.connect(self._on_volume_changed)
-        self.lbl_vol = QLabel("70%")
-        self.lbl_vol.setMinimumWidth(34)
-        vol_row.addWidget(self.slider_vol, 1)
-        vol_row.addWidget(self.lbl_vol)
-        mv.addWidget(self.chk_skip)
-        mv.addWidget(self.chk_overwrite)
-        mv.addWidget(self.chk_skip_sys)
-        mv.addWidget(self.chk_sound)
-        mv.addWidget(self.chk_sound_16)
-        mv.addLayout(vol_row)
-        verify_row = QHBoxLayout()
         self.chk_verify = QCheckBox("VERIFY")
         self.chk_verify.setToolTip("Verify destination checksum after copying each file")
         self.cmb_hash = QComboBox()
         self.cmb_hash.addItems(["CRC32", "BLAKE2b", "SHA256"])
         self.cmb_hash.setToolTip("Checksum algorithm used when VERIFY is enabled")
         self.chk_verify.toggled.connect(lambda _=False: self._update_controls())
-        verify_row.addWidget(self.chk_verify)
-        verify_row.addWidget(self.cmb_hash, 1)
-        mv.addLayout(verify_row)
-        thread_row = QHBoxLayout()
-        thread_row.addWidget(QLabel("THREADS"))
         self.chk_auto_threads = QCheckBox("AUTO")
         self.chk_auto_threads.setChecked(True)
         self.chk_auto_threads.setToolTip("Auto-detect same disk / distinct disks / network for optimal threads")
@@ -3433,42 +3418,44 @@ class MainWindow(QMainWindow):
         self.spin_threads = QSpinBox()
         self.spin_threads.setRange(1, 16)
         self.spin_threads.setValue(MAX_WORKERS)
-        self.spin_threads.setToolTip("Parallel file copies when AUTO is unchecked. Try 8-16 for network drives.")
-        thread_row.addWidget(self.chk_auto_threads)
-        thread_row.addWidget(self.spin_threads)
-        mv.addLayout(thread_row)
-        mv.addStretch(1)
-        self.chk_skip.toggled.connect(self._on_skip_toggled)
-        self.chk_overwrite.toggled.connect(self._on_overwrite_toggled)
-        row.addWidget(mode_box, 1)
+        self.spin_threads.setToolTip("Parallel file copies when AUTO is unchecked")
+        opt_row.addWidget(self.chk_skip)
+        opt_row.addWidget(self.chk_overwrite)
+        opt_row.addSpacing(6)
+        opt_row.addWidget(self.chk_verify)
+        opt_row.addWidget(self.cmb_hash)
+        opt_row.addStretch(1)
+        opt_row.addWidget(QLabel("THR:"))
+        opt_row.addWidget(self.chk_auto_threads)
+        opt_row.addWidget(self.spin_threads)
+        tv.addLayout(opt_row)
 
-        # Action buttons: same size, stacked in one box
-        actions_box = QGroupBox()
-        av = QVBoxLayout(actions_box)
-        av.setSpacing(10)
+        act_row = QHBoxLayout()
+        act_row.setSpacing(8)
         self.btn_start = self._action_button("START")
         self.btn_pause = self._action_button("PAUSE")
         self.btn_stop = self._action_button("STOP")
+        self.btn_dry_run = QPushButton("DRY RUN")
+        self.btn_dry_run.setMinimumHeight(44)
+        self.btn_dry_run.setToolTip("Simulate copy & Kitsu updates without writing any files")
+        self.btn_dry_run.clicked.connect(self.on_dry_run)
+        act_row.addWidget(self.btn_start, 2)
+        act_row.addWidget(self.btn_pause, 1)
+        act_row.addWidget(self.btn_stop, 1)
+        act_row.addWidget(self.btn_dry_run, 1)
+        tv.addLayout(act_row)
+
         self.btn_retry_failed = QPushButton("RETRY FAILED (0)")
         self.btn_retry_failed.setMinimumHeight(32)
         self.btn_retry_failed.setVisible(False)
         self.btn_retry_failed.setStyleSheet("font-weight: bold; color: #ff9f43;")
         self.btn_retry_failed.clicked.connect(self.on_retry_failed)
-        for b in (self.btn_start, self.btn_pause, self.btn_stop):
-            av.addWidget(b)
-        self.btn_dry_run = QPushButton("DRY RUN")
-        self.btn_dry_run.setMinimumHeight(28)
-        self.btn_dry_run.setToolTip("Simulate copy & Kitsu updates without writing any files")
-        self.btn_dry_run.clicked.connect(self.on_dry_run)
-        self.btn_radar = QPushButton("RADAR")
-        self.btn_radar.setMinimumHeight(28)
-        self.btn_radar.setToolTip("Studio Health & Bottleneck Radar (Ctrl+K for Command Palette)")
-        self.btn_radar.clicked.connect(self.open_studio_radar)
-        av.addWidget(self.btn_dry_run)
-        av.addWidget(self.btn_radar)
-        av.addWidget(self.btn_retry_failed)
-        av.addStretch(1)
-        row.addWidget(actions_box, 0)
+        tv.addWidget(self.btn_retry_failed)
+        left.addWidget(transfer_box)
+        left.addStretch(1)
+
+        self.chk_skip.toggled.connect(self._on_skip_toggled)
+        self.chk_overwrite.toggled.connect(self._on_overwrite_toggled)
         self.btn_start.clicked.connect(self.on_start)
         self.btn_pause.clicked.connect(self.on_pause)
         self.btn_stop.clicked.connect(self.on_stop)
@@ -3493,9 +3480,20 @@ class MainWindow(QMainWindow):
         self.btn_kitsu.setMinimumHeight(28)
         self.btn_kitsu.setToolTip("Connect to a Kitsu server and fetch shots directly")
         self.btn_kitsu.clicked.connect(self.open_kitsu_dialog)
+        self.btn_radar = QPushButton("RADAR")
+        self.btn_radar.setMinimumHeight(28)
+        self.btn_radar.setToolTip("Studio Health & Bottleneck Radar")
+        self.btn_radar.clicked.connect(self.open_studio_radar)
+        self.btn_palette = QPushButton("⌘K")
+        self.btn_palette.setFixedWidth(36)
+        self.btn_palette.setMinimumHeight(28)
+        self.btn_palette.setToolTip("Command Palette (Ctrl+K)")
+        self.btn_palette.clicked.connect(self.open_command_palette)
         title_row.addWidget(self.kitsu_status_lbl)
         title_row.addSpacing(8)
         title_row.addWidget(self.btn_kitsu)
+        title_row.addWidget(self.btn_radar)
+        title_row.addWidget(self.btn_palette)
         right.addLayout(title_row)
 
         filter_bar = QHBoxLayout()
@@ -3531,6 +3529,8 @@ class MainWindow(QMainWindow):
         self.tree.itemExpanded.connect(self._on_expanded)
         self.tree.itemCollapsed.connect(self._on_collapsed)
         self.tree.itemSelectionChanged.connect(self._update_previews)
+        self.tree.itemDoubleClicked.connect(self.on_tree_double_clicked)
+        self.tree.spacePressed.connect(self.open_quicklook_selected)
         header = self.tree.header()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
@@ -3547,19 +3547,23 @@ class MainWindow(QMainWindow):
         self.btn_clear.clicked.connect(self.clear_shots)
         self.btn_info = QPushButton("INFO")
         self.btn_info.clicked.connect(self.show_about)
+        self.btn_settings = QPushButton("⚙")
+        self.btn_settings.setFixedWidth(36)
+        self.btn_settings.setToolTip("Settings (OpenRV path, Bandwidth, Mirror, Audio, Automation, OCR)")
+        self.btn_settings.clicked.connect(self.open_settings_dialog)
         self.btn_add = QPushButton("ADD")
         add_menu = QMenu(self.btn_add)
         add_menu.addAction("Fetch from Kitsu...", self.open_kitsu_dialog)
         add_menu.addAction("Import CSV / Excel / Image...", self.browse_csv)
         add_menu.addAction("Paste Screenshot (Ctrl+V)", self.paste_from_clipboard)
-        add_menu.addAction("OCR Settings (Gemini API)...", self.configure_ocr_settings)
+        add_menu.addAction("Settings (OpenRV / OCR)...", self.open_settings_dialog)
         add_menu.addSeparator()
         add_menu.addAction("Add shot folder...", self.add_folder_shot)
         add_menu.addAction("Add shot by name...", self.add_named_shot)
         self.btn_add.setMenu(add_menu)
         self.btn_remove = QPushButton("REMOVE")
         self.btn_remove.clicked.connect(self.remove_selected)
-        for b in (self.btn_add, self.btn_remove, self.btn_clear, self.btn_info):
+        for b in (self.btn_add, self.btn_remove, self.btn_clear, self.btn_info, self.btn_settings):
             b.setMinimumHeight(34)
             tree_buttons.addWidget(b)
         self.stat_active = StatCell("ACTIVE TIME", fixed_max=100.0)
@@ -3677,30 +3681,182 @@ class MainWindow(QMainWindow):
         self._update_previews()
 
     def _sync_sound_mode(self):
-        if self.chk_sound_16.isChecked():
-            self._sfx.mode = "16bit"
-        elif self.chk_sound.isChecked():
-            self._sfx.mode = "8bit"
+        self._sfx.mode = self._sound_mode
+        self._sfx.set_volume(self._sound_volume)
+
+    def _update_status_badges(self):
+        badges = []
+        if self._mirror_enabled and self._mirror_to.strip():
+            badges.append(f"MIRROR → {self._mirror_to}")
+        if self._bandwidth_mb_s > 0:
+            badges.append(f"LIMIT: {self._bandwidth_mb_s:.0f} MB/s")
+        if self._watch_folder:
+            badges.append("WATCH: ON")
+        if self._auto_publish_ipc:
+            badges.append("AUTO-PUB: ON")
+        self.status_badges_lbl.setText("   •   ".join(badges))
+
+    def _resolve_openrv_exe(self) -> str:
+        exe = (self._openrv_exe or "").strip()
+        if exe and os.path.isfile(exe):
+            return exe
+        found = openrv_bridge.discover_openrv_executables()
+        if found:
+            self._openrv_exe = found[0]
+            return found[0]
+        return ""
+
+    def open_settings_dialog(self):
+        current = {
+            "openrv_exe": self._openrv_exe or self._resolve_openrv_exe(),
+            "rv_fps": self._rv_fps,
+            "double_click_action": self._double_click_action,
+            "mirror_enabled": self._mirror_enabled,
+            "mirror_to": self._mirror_to,
+            "bandwidth_mb_s": self._bandwidth_mb_s,
+            "skip_system": self._skip_system,
+            "strict_fsync": self._strict_fsync,
+            "sound_mode": self._sound_mode,
+            "sound_volume": self._sound_volume,
+            "watch_folder": self._watch_folder,
+            "auto_publish_ipc": self._auto_publish_ipc,
+            "gemini_api_key": self._gemini_api_key,
+        }
+        dlg = studio_dialogs.SettingsDialog(current, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        res = dlg.export_settings()
+        self._openrv_exe = res["openrv_exe"]
+        self._rv_fps = res["rv_fps"]
+        self._double_click_action = res["double_click_action"]
+        self._mirror_enabled = res["mirror_enabled"]
+        self._mirror_to = res["mirror_to"]
+        self._bandwidth_mb_s = res["bandwidth_mb_s"]
+        self._skip_system = res["skip_system"]
+        self._strict_fsync = res["strict_fsync"]
+        self._sound_mode = res["sound_mode"]
+        self._sound_volume = res["sound_volume"]
+        self._auto_publish_ipc = res["auto_publish_ipc"]
+        self._gemini_api_key = res["gemini_api_key"]
+        self._sync_sound_mode()
+        if res["watch_folder"] != self._watch_folder:
+            self._watch_folder = res["watch_folder"]
+            self._on_watch_toggled(self._watch_folder)
+        self._update_status_badges()
+        self.save_session()
+        self.log("Settings updated.")
+
+    def _rv_source_for_shot(self, index: int, explicit_path: Path | None = None) -> str:
+        shot = self.shots[index]
+        if explicit_path is not None:
+            files = [f for f in direct_files(explicit_path, (), True)] if explicit_path.is_dir() else [explicit_path]
+            return openrv_bridge.build_rv_source_for_folder(explicit_path, files)
+        if shot.scan and shot.scan.units:
+            u = shot.scan.units[0]
+            return openrv_bridge.build_rv_source_for_folder(u.path, u.copy_files)
+        folder = self._shot_folder(index)
+        if folder is not None:
+            return openrv_bridge.build_rv_source_for_folder(folder)
+        return ""
+
+    def open_in_rv(self, indices: list[int], explicit_path: Path | None = None):
+        rv_exe = self._resolve_openrv_exe()
+        if not rv_exe:
+            ans = QMessageBox.question(
+                self, APP_NAME,
+                "OpenRV executable was not found automatically.\nOpen Settings to set the path to rv.exe?",
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                self.open_settings_dialog()
+            return
+        sources = []
+        for idx in indices:
+            if 0 <= idx < len(self.shots):
+                src = self._rv_source_for_shot(idx, explicit_path if len(indices) == 1 else None)
+                if src:
+                    sources.append(src)
+        if not sources:
+            QMessageBox.information(self, APP_NAME, "No playable files found for the selected shot(s).")
+            return
+        try:
+            openrv_bridge.launch_openrv(rv_exe, sources, fps=self._rv_fps, wipe=False)
+            self.log(f"Opened {len(sources)} source(s) in OpenRV.")
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, f"Could not launch OpenRV:\n{exc}")
+
+    def compare_in_rv(self, index: int):
+        rv_exe = self._resolve_openrv_exe()
+        if not rv_exe:
+            self.open_settings_dialog()
+            return
+        if not (0 <= index < len(self.shots)):
+            return
+        shot = self.shots[index]
+        src_rv = self._rv_source_for_shot(index)
+        _, dst_dir = self._shot_source_and_dest(shot)
+        if not src_rv or dst_dir is None or not dst_dir.exists():
+            QMessageBox.information(self, APP_NAME, "Both source and destination folders must exist to compare.")
+            return
+        dst_rv = openrv_bridge.build_rv_source_for_folder(dst_dir)
+        try:
+            openrv_bridge.launch_openrv(rv_exe, [src_rv, dst_rv], fps=self._rv_fps, wipe=True)
+            self.log(f"Opened A/B Wipe Compare in OpenRV: {shot.name}")
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, f"Could not launch OpenRV:\n{exc}")
+
+    def on_tree_double_clicked(self, item: QTreeWidgetItem, _col: int):
+        top = item.parent() or item
+        idx = top.data(COL_NAME, ROLE_INDEX)
+        if idx is None or not (0 <= idx < len(self.shots)):
+            return
+        explicit = self._item_path(item) if item.parent() is not None else None
+        if self._double_click_action == "quicklook":
+            self.open_quicklook(idx, explicit)
+        elif self._double_click_action == "source":
+            p = explicit or self._shot_folder(idx)
+            if p:
+                self.open_path(p)
         else:
-            self._sfx.mode = "off"
+            self.open_in_rv([idx], explicit_path=explicit)
 
-    def _on_sound_8_toggled(self, checked: bool):
-        if checked and self.chk_sound_16.isChecked():
-            self.chk_sound_16.blockSignals(True)
-            self.chk_sound_16.setChecked(False)
-            self.chk_sound_16.blockSignals(False)
-        self._sync_sound_mode()
+    def open_quicklook(self, index: int, explicit_path: Path | None = None):
+        if not (0 <= index < len(self.shots)):
+            return
+        shot = self.shots[index]
+        if explicit_path is not None:
+            folder = explicit_path
+            files = direct_files(folder, (), True)
+        elif shot.scan and shot.scan.units:
+            folder = shot.scan.units[0].path
+            files = list(shot.scan.units[0].copy_files)
+        else:
+            folder = self._shot_folder(index)
+            if folder is None:
+                return
+            files = direct_files(folder, (), True)
+        studio_dialogs.QuickLookDialog(shot.name, folder, files, parent=self).exec()
 
-    def _on_sound_16_toggled(self, checked: bool):
-        if checked and self.chk_sound.isChecked():
-            self.chk_sound.blockSignals(True)
-            self.chk_sound.setChecked(False)
-            self.chk_sound.blockSignals(False)
-        self._sync_sound_mode()
+    def open_quicklook_selected(self):
+        sel = self.tree.selectedItems()
+        if not sel:
+            return
+        item = sel[0]
+        top = item.parent() or item
+        idx = top.data(COL_NAME, ROLE_INDEX)
+        if idx is not None and 0 <= idx < len(self.shots):
+            explicit = self._item_path(item) if item.parent() is not None else None
+            self.open_quicklook(idx, explicit)
 
-    def _on_volume_changed(self, value: int):
-        self.lbl_vol.setText(f"{value}%")
-        self._sfx.set_volume(value)
+    def move_shots_to_top(self, indices: list[int]):
+        if self._busy() or not indices:
+            return
+        chosen_set = set(indices)
+        top_part = [self.shots[i] for i in indices if 0 <= i < len(self.shots)]
+        rest_part = [s for i, s in enumerate(self.shots) if i not in chosen_set]
+        self.shots = top_part + rest_part
+        self.refresh_tree()
+        self._update_previews()
+        self.log(f"Moved {len(top_part)} shot(s) to top of queue.")
 
     def swap_paths(self):
         if self._running:
@@ -3723,7 +3879,7 @@ class MainWindow(QMainWindow):
     def _current_config(self, mode: str) -> tuple:
         copy_from = self._copy_from()
         return (mode, str(copy_from) if copy_from else "",
-                self._selected_exts(mode), self.chk_skip_sys.isChecked())
+                self._selected_exts(mode), self._skip_system)
 
     @staticmethod
     def _is_inside(child: Path, parent: Path) -> bool:
@@ -3747,15 +3903,13 @@ class MainWindow(QMainWindow):
         self.btn_swap.setEnabled(not self._running)
         consistent = self.chk_consistent_path.isChecked()
         for w in (self.copy_edit, self.paste_edit, self.copy_btn, self.paste_btn,
-                  self.chk_mirror, self.chk_deep_qc, self.chk_watch_folder, self.chk_auto_publish,
+                  self.chk_deep_qc,
                   self.chk_auto_threads, self.chk_verify, self.chk_consistent_path,
-                  self.chk_skip, self.chk_overwrite, self.chk_skip_sys,
-                  self.chk_sound, self.chk_sound_16, self.slider_vol,
+                  self.chk_skip, self.chk_overwrite,
                   *self.scan_checks.values()):
             w.setEnabled(not self._running)
-        self.mirror_edit.setEnabled(not self._running and self.chk_mirror.isChecked())
-        self.mirror_btn.setEnabled(not self._running and self.chk_mirror.isChecked())
         self.btn_dry_run.setEnabled(not busy)
+        self.btn_settings.setEnabled(not self._running)
         self.spin_threads.setEnabled(not self._running and not self.chk_auto_threads.isChecked())
         self.cmb_hash.setEnabled(not self._running and self.chk_verify.isChecked())
         self.btn_retry_failed.setVisible(bool(self._failed_jobs))
@@ -4397,6 +4551,25 @@ class MainWindow(QMainWindow):
         )
         menu.addSeparator()
         self._add_paste_action(menu)
+        act_rv = menu.addAction(
+            f"Open in RV ({len(selected_indices)})" if len(selected_indices) > 1 else "Open in RV"
+        )
+        rv_font = act_rv.font()
+        rv_font.setBold(True)
+        act_rv.setFont(rv_font)
+        act_rv.triggered.connect(
+            lambda _=False, idxs=list(selected_indices), ep=(src_path if len(selected_indices) == 1 and item.parent() is not None else None):
+                self.open_in_rv(idxs, explicit_path=ep)
+        )
+        if len(selected_indices) == 1:
+            act_wipe = menu.addAction("Compare in RV (Wipe Source vs Dest)")
+            act_wipe.triggered.connect(lambda _=False, i=selected_indices[0]: self.compare_in_rv(i))
+            act_ql = menu.addAction("QuickLook Preview (Space)")
+            act_ql.triggered.connect(lambda _=False, i=selected_indices[0]: self.open_quicklook(i))
+        act_top = menu.addAction("Move to Top (Priority)")
+        act_top.setEnabled(not self._busy())
+        act_top.triggered.connect(lambda _=False, idxs=list(selected_indices): self.move_shots_to_top(idxs))
+        menu.addSeparator()
         act_open_src = menu.addAction("Open Source")
         act_open_dst = menu.addAction("Open Destination")
         act_copy = menu.addAction("Copy path")
@@ -4491,7 +4664,7 @@ class MainWindow(QMainWindow):
             return
         mode = self._effective_mode()
         exts = self._selected_exts(mode)
-        skip_sys = self.chk_skip_sys.isChecked()
+        skip_sys = self._skip_system
         matched = [folder] + [
             Path(dp) / d
             for dp, dns, _ in os.walk(folder)
@@ -4523,7 +4696,7 @@ class MainWindow(QMainWindow):
                 return
             mode = self._effective_mode()
             exts = self._selected_exts(mode)
-            res = analyze_shot(shot.name, [folder], mode, exts, self.chk_skip_sys.isChecked())
+            res = analyze_shot(shot.name, [folder], mode, exts, self._skip_system)
             res.source = str(self._copy_from() or folder.parent)
             shot.scan = res
         self._queue_kitsu_publish_update(shot)
@@ -4860,10 +5033,13 @@ class MainWindow(QMainWindow):
         self._launch_copy_worker(plans, total, mode, overwrite_all, dailies, copy_from, paste_to)
 
     def _mirror_to(self) -> Path | None:
-        if not self.chk_mirror.isChecked():
+        if not self._mirror_enabled:
             return None
-        txt = self.mirror_edit.text().strip().strip('"').strip()
+        txt = self._mirror_to_text() if hasattr(self, "_mirror_to_text") else self._mirror_to_str()
         return Path(txt) if txt else None
+
+    def _mirror_to_str(self) -> str:
+        return self._mirror_to.strip().strip('"').strip()
 
     def on_dry_run(self):
         if self._busy():
@@ -4934,7 +5110,8 @@ class MainWindow(QMainWindow):
             ("Studio Health & Bottleneck Radar", "Action", self.open_studio_radar),
             ("Connect / Fetch from Kitsu...", "Kitsu", self.open_kitsu_dialog),
             ("Paste from Clipboard (Ctrl+V)", "Import", self.paste_from_clipboard),
-            ("Toggle Watch Folder", "Automation", self.chk_watch_folder.toggle),
+            ("Open Settings (⚙)", "Action", self.open_settings_dialog),
+            ("Toggle Watch Folder", "Automation", lambda: (setattr(self, "_watch_folder", not self._watch_folder), self._on_watch_toggled(self._watch_folder), self._update_status_badges())),
             ("Toggle Deep QC", "QC", self.chk_deep_qc.toggle),
             ("Swap COPY FROM / PASTE TO", "Paths", self.swap_paths),
             ("Clear Shot List", "Action", self.clear_shots),
@@ -5004,7 +5181,7 @@ class MainWindow(QMainWindow):
             shots=len(plans),
             files_planned=total,
             exts=list(self.scan_config[2]) if self.scan_config else [],
-            skip_system=self.chk_skip_sys.isChecked(),
+            skip_system=self._skip_system,
             verify=verify,
             hash_kind=hash_kind,
         )
@@ -5016,9 +5193,11 @@ class MainWindow(QMainWindow):
             threads,
             verify=verify,
             hash_kind=hash_kind,
+            strict_fsync=self._strict_fsync,
             src_root=copy_from,
             dst_root=paste_to,
             mirror_root=mirror_root,
+            bandwidth_mb_s=self._bandwidth_mb_s,
             journal_path=journal_path,
         )
         self.worker.shot_started.connect(self._on_shot_started)
@@ -5269,10 +5448,15 @@ class MainWindow(QMainWindow):
             "kitsu_upload_mp4": self.chk_kitsu_mp4.isChecked(),
             "kitsu_burnin_slate": self.chk_kitsu_burnin.isChecked(),
             "deep_qc": self.chk_deep_qc.isChecked(),
-            "watch_folder": self.chk_watch_folder.isChecked(),
-            "auto_publish_ipc": self.chk_auto_publish.isChecked(),
-            "mirror_enabled": self.chk_mirror.isChecked(),
-            "mirror_to": self.mirror_edit.text(),
+            "openrv_exe": self._openrv_exe,
+            "rv_fps": self._rv_fps,
+            "double_click_action": self._double_click_action,
+            "bandwidth_mb_s": self._bandwidth_mb_s,
+            "strict_fsync": self._strict_fsync,
+            "watch_folder": self._watch_folder,
+            "auto_publish_ipc": self._auto_publish_ipc,
+            "mirror_enabled": self._mirror_enabled,
+            "mirror_to": self._mirror_to,
             "kitsu_target0_enabled": self.chk_kitsu_target0.isChecked(),
             "kitsu_task_type0": self.cmb_kitsu_task0.currentText().strip(),
             "kitsu_status0": self.cmb_kitsu_status0.currentText().strip(),
@@ -5283,11 +5467,11 @@ class MainWindow(QMainWindow):
             "kitsu_task_type2": self.cmb_kitsu_task2.currentText().strip(),
             "kitsu_status2": self.cmb_kitsu_status2.currentText().strip(),
             "sound_mode": self._sfx.mode,
-            "sound_volume": self.slider_vol.value(),
+            "sound_volume": self._sound_volume,
             "h_splitter": self.h_splitter.sizes(),
             "v_splitter": self.v_splitter.sizes(),
             "overwrite": self.chk_overwrite.isChecked(),
-            "skip_system": self.chk_skip_sys.isChecked(),
+            "skip_system": self._skip_system,
             "auto_threads": self.chk_auto_threads.isChecked(),
             "threads": self.spin_threads.value(),
             "verify": self.chk_verify.isChecked(),
@@ -5361,10 +5545,17 @@ class MainWindow(QMainWindow):
         self.chk_kitsu_mp4.setChecked(bool(data.get("kitsu_upload_mp4", True)))
         self.chk_kitsu_burnin.setChecked(bool(data.get("kitsu_burnin_slate", False)))
         self.chk_deep_qc.setChecked(bool(data.get("deep_qc", False)))
-        self.chk_auto_publish.setChecked(bool(data.get("auto_publish_ipc", False)))
-        self.chk_mirror.setChecked(bool(data.get("mirror_enabled", False)))
-        self.mirror_edit.setText(str(data.get("mirror_to") or ""))
-        self.chk_watch_folder.setChecked(bool(data.get("watch_folder", False)))
+        self._openrv_exe = str(data.get("openrv_exe") or "")
+        self._rv_fps = float(data.get("rv_fps") or 24.0)
+        self._double_click_action = str(data.get("double_click_action") or "openrv")
+        self._bandwidth_mb_s = float(data.get("bandwidth_mb_s") or 0.0)
+        self._strict_fsync = bool(data.get("strict_fsync", False))
+        self._auto_publish_ipc = bool(data.get("auto_publish_ipc", False))
+        self._mirror_enabled = bool(data.get("mirror_enabled", False))
+        self._mirror_to = str(data.get("mirror_to") or "")
+        self._watch_folder = bool(data.get("watch_folder", False))
+        if self._watch_folder:
+            self._on_watch_toggled(True)
         self.chk_kitsu_target0.setChecked(bool(data.get("kitsu_target0_enabled", False)))
         if data.get("kitsu_task_type0"):
             self.cmb_kitsu_task0.setEditText(str(data["kitsu_task_type0"]))
@@ -5391,21 +5582,15 @@ class MainWindow(QMainWindow):
         sound_mode = data.get("sound_mode")
         if sound_mode is None:
             sound_mode = "8bit" if data.get("sound", True) else "off"
-        self.chk_sound.blockSignals(True)
-        self.chk_sound_16.blockSignals(True)
-        self.chk_sound.setChecked(sound_mode == "8bit")
-        self.chk_sound_16.setChecked(sound_mode == "16bit")
-        self.chk_sound.blockSignals(False)
-        self.chk_sound_16.blockSignals(False)
+        self._sound_mode = str(sound_mode)
+        self._sound_volume = max(0, min(100, int(data.get("sound_volume", 70))))
         self._sync_sound_mode()
-        vol = int(data.get("sound_volume", 70))
-        self.slider_vol.setValue(max(0, min(100, vol)))
-        self._on_volume_changed(self.slider_vol.value())
         if isinstance(data.get("h_splitter"), list) and len(data["h_splitter"]) == 2:
             self.h_splitter.setSizes([int(x) for x in data["h_splitter"]])
         if isinstance(data.get("v_splitter"), list) and len(data["v_splitter"]) == 2:
             self.v_splitter.setSizes([int(x) for x in data["v_splitter"]])
-        self.chk_skip_sys.setChecked(bool(data.get("skip_system", True)))
+        self._skip_system = bool(data.get("skip_system", True))
+        self._update_status_badges()
         self.chk_auto_threads.setChecked(bool(data.get("auto_threads", True)))
         self.spin_threads.setValue(int(data.get("threads", MAX_WORKERS)))
         self.chk_verify.setChecked(bool(data.get("verify", False)))
@@ -5553,7 +5738,7 @@ class MainWindow(QMainWindow):
             self.showNormal()
         self.raise_()
         self.activateWindow()
-        if self.chk_auto_publish.isChecked() and self._copy_from() and self._paste_to():
+        if self._auto_publish_ipc and self._copy_from() and self._paste_to():
             self._auto_publish_pending = True
             self.start_scan(self._effective_mode())
 
@@ -5689,6 +5874,30 @@ class MainWindow(QMainWindow):
         if copy_from and paste_to and self._is_inside(paste_to, copy_from):
             dst_warn = "Destination is inside the source folder"
         self._set_preview(self.paste_preview, dst, dst_warn)
+
+        # S4: Live Disk Free-Space Gauge
+        if paste_to is not None:
+            anchor = paste_to
+            while not anchor.exists() and anchor.parent != anchor:
+                anchor = anchor.parent
+            if anchor.exists():
+                try:
+                    usage = shutil.disk_usage(anchor)
+                    free_gb = usage.free / (1024 ** 3)
+                    pct = (usage.free / usage.total * 100.0) if usage.total else 100.0
+                    self.disk_space_lbl.setText(f"Free: {format_bytes(usage.free)}")
+                    if free_gb < 10 or pct < 5:
+                        self.disk_space_lbl.setStyleSheet("font-size: 11px; font-weight: bold; color: #ff4d4d;")
+                    elif free_gb < 50 or pct < 15:
+                        self.disk_space_lbl.setStyleSheet("font-size: 11px; font-weight: bold; color: #ff9f43;")
+                    else:
+                        self.disk_space_lbl.setStyleSheet("font-size: 11px; color: #5cd67d;")
+                except OSError:
+                    self.disk_space_lbl.setText("")
+            else:
+                self.disk_space_lbl.setText("")
+        else:
+            self.disk_space_lbl.setText("")
 
 def apply_dark_theme(app: QApplication):
     app.setStyle("Fusion")

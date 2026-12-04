@@ -316,6 +316,31 @@ def detect_drive_topology(src_root: Path, dst_root: Path) -> DriveTopology:
 # ---------------------------------------------------------------------------
 # Dynamic Buffer Pool
 # ---------------------------------------------------------------------------
+class _BandwidthLimiter:
+    """Thread-safe token-bucket rate limiter (bytes/sec) for copy throttling."""
+
+    def __init__(self, mb_per_sec: float = 0.0):
+        self._rate = max(0.0, float(mb_per_sec)) * MB
+        self._lock = threading.Lock()
+        self._tokens = self._rate
+        self._last = time.monotonic()
+
+    def throttle(self, nbytes: int, stop: threading.Event) -> None:
+        if self._rate <= 0 or nbytes <= 0:
+            return
+        while not stop.is_set():
+            with self._lock:
+                now = time.monotonic()
+                elapsed = max(0.0, now - self._last)
+                self._last = now
+                self._tokens = min(self._rate, self._tokens + elapsed * self._rate)
+                if self._tokens >= nbytes:
+                    self._tokens -= nbytes
+                    return
+                needed = (nbytes - self._tokens) / self._rate
+            stop.wait(min(needed, 0.1))
+
+
 class DynamicBufferPool:
     """Thread-safe pool of reusable bytearrays with a bounded memory ceiling."""
 
@@ -536,6 +561,7 @@ def _copy_once_sync(
     stop: threading.Event,
     stats=None,
     mirror_tmp_lp: Optional[str] = None,
+    limiter: Optional[_BandwidthLimiter] = None,
 ) -> str:
     buf = pool.acquire(chunk_size)
     view = memoryview(buf)
@@ -563,6 +589,8 @@ def _copy_once_sync(
                         stats.end_io(n)
                 if not n:
                     break
+                if limiter is not None:
+                    limiter.throttle(n, stop)
                 if hash_kind != HASH_NONE:
                     hasher.update(view[:n])
             fout.flush()
@@ -594,6 +622,7 @@ def _copy_once_async_pipeline(
     stop: threading.Event,
     stats=None,
     mirror_tmp_lp: Optional[str] = None,
+    limiter: Optional[_BandwidthLimiter] = None,
 ) -> str:
     """Overlapped reader -> bounded queue -> writer pipeline for large files."""
     q: queue.Queue = queue.Queue(maxsize=PIPELINE_QUEUE_DEPTH)
@@ -671,6 +700,8 @@ def _copy_once_async_pipeline(
                 if not n:
                     pool.release(buf)
                     break
+                if limiter is not None:
+                    limiter.throttle(n, stop)
                 if hash_kind != HASH_NONE:
                     hasher.update(memoryview(buf)[:n])
                 while not stop.is_set():
@@ -726,6 +757,7 @@ def copy_single_file(
     dst_root: Optional[Path] = None,
     reconnect_barrier: Optional[ReconnectBarrier] = None,
     mirror_dst: Optional[Path] = None,
+    limiter: Optional[_BandwidthLimiter] = None,
 ) -> CopyResult:
     """Copy one file with retries, reconnect handling, mirror destination, and optional checksum verification."""
     t0 = time.monotonic()
@@ -792,12 +824,14 @@ def copy_single_file(
                     src_lp, tmp_lp, src_size, chunk_size, local_pool,
                     effective_hash, strict_fsync, paused, stop, stats,
                     mirror_tmp_lp=mirror_tmp_lp,
+                    limiter=limiter,
                 )
             else:
                 checksum = _copy_once_sync(
                     src_lp, tmp_lp, src_size, chunk_size, local_pool,
                     effective_hash, strict_fsync, paused, stop, stats,
                     mirror_tmp_lp=mirror_tmp_lp,
+                    limiter=limiter,
                 )
 
             verified = False
@@ -1037,6 +1071,7 @@ class TransferEngine:
         src_root: Optional[Path] = None,
         dst_root: Optional[Path] = None,
         mirror_root: Optional[Path] = None,
+        bandwidth_mb_s: float = 0.0,
         io_stats=None,
         journal_path: Optional[Path] = None,
         pool: Optional[DynamicBufferPool] = None,
@@ -1054,6 +1089,7 @@ class TransferEngine:
         self.io_stats = io_stats
         self.pool = pool or DynamicBufferPool()
         self.mirror_root = mirror_root
+        self.limiter = _BandwidthLimiter(bandwidth_mb_s) if bandwidth_mb_s > 0 else None
 
         self.pause_event = threading.Event()
         self.stop_event = threading.Event()
@@ -1157,6 +1193,7 @@ class TransferEngine:
             dst_root=self.dst_root,
             reconnect_barrier=self.reconnect_barrier,
             mirror_dst=job.mirror_dst,
+            limiter=self.limiter,
         )
 
     def run(self) -> str:
