@@ -89,6 +89,13 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-04]
+  - **Version 2.6.1:**
+    - **Full Studio Pipeline Suite (Tiers 1–4):**
+      - **Batch Kitsu Actions:** added `Batch Kitsu...` inside `KitsuDialog` and multi-shot `Update Kitsu Now (N)` in the main context menu.
+      - **Deep Frame/Header QC & Smart Version Compare (`qc_inspector.py`):** added `DEEP QC` scan mode (magic-header validation for EXR/DPX/MOV/PNG/JPG/TIF, 0-byte & missing-frame detection) and automatic previous-version frame-count diff warnings.
+      - **Auto-Slate Burn-in MP4:** added `BURN-IN SLATE` option to overlay shot name, version, and frame counter onto Kitsu MP4 previews.
+      - **Multi-Destination Mirror, Watch Folder & Hands-free Auto-Publish:** added `MIRROR TO` (single-read dual-write + verify in `copy_engine.py`), `WATCH` 5s folder polling, and `AUTO-PUBLISH IPC` for zero-touch `JKrender+` publishing.
+      - **Dry-Run Simulation, Command Palette (`Ctrl+K`) & Studio Health Radar (`studio_dialogs.py`):** added `DRY RUN` preview dialog, `Ctrl+K` quick command & shot jumper, and `RADAR` throughput/readiness dashboard.
   - **Version 2.6:**
     - **Visual Column Filter Matrix (`KitsuDialog`):** replaced the filter dropdowns with side-by-side visual columns (**PREPARE**, **COMPOSITING**, **ASSIGNATIONS**, **OTHER COLUMNS**) featuring clickable multi-select status pills with live shot counts, color-coded accents, per-column `All` reset, `Showing X / Y shots` counter, `Clear Filters`, and **Saved Filter Presets**.
 - [26-12-03]

@@ -42,8 +42,10 @@ from PySide6.QtWidgets import QFrame
 from PySide6.QtWidgets import QTabWidget, QTextBrowser
 import copy_engine
 import kitsu_client
+import qc_inspector
 import retro_sfx
 import shot_import
+import studio_dialogs
 import updater  # stdlib helper next to this file: GitHub version check and update
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog,
@@ -55,7 +57,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.6"
+APP_VERSION = "2.6.1"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -143,6 +145,8 @@ class ScanResult:
     source: str = ""                # COPY FROM folder that was searched
     hint: str = ""                  # near-miss or parent-folder suggestion when not found
     suggested_folders: list = field(default_factory=list)
+    qc_summary: str = ""
+    qc_healthy: bool = True
 
 
 @dataclass
@@ -744,6 +748,9 @@ def shot_problem(shot: Shot):
             reason += f"; missing frames ({len(scan.missing)}): {shown}"
         path = "\n".join(str(u.path) for u in scan.units) or scan.source
         return (C_RED, reason, path)
+    if not scan.qc_healthy and scan.qc_summary:
+        path = "\n".join(str(u.path) for u in scan.units) or scan.source
+        return (C_RED, f"Deep QC failed: {scan.qc_summary}", path)
     return None
 
 
@@ -786,7 +793,7 @@ class ScanWorker(QThread):
     finished_scan = Signal(object, str)     # (results list, error message)
 
     def __init__(self, names, copy_from: Path, mode: str, exts, skip_system: bool,
-                 paste_to: Path | None = None, dailies: str = ""):
+                 paste_to: Path | None = None, dailies: str = "", deep_qc: bool = False):
         super().__init__()
         self.names = names
         self.copy_from = copy_from
@@ -795,6 +802,7 @@ class ScanWorker(QThread):
         self.skip_system = skip_system
         self.paste_to = paste_to
         self.dailies = dailies
+        self.deep_qc = deep_qc
 
     def run(self):
         try:
@@ -808,6 +816,10 @@ class ScanWorker(QThread):
                 if result.found == 0:
                     result.hint = hints.get(name, "")
                     result.suggested_folders = suggested_paths.get(name, [])
+                elif self.deep_qc and result.units:
+                    qc = qc_inspector.inspect_sequence_qc(result.units[0].copy_files)
+                    result.qc_healthy = bool(qc.get("healthy", True))
+                    result.qc_summary = str(qc.get("summary") or "")
                 if self.paste_to is not None:
                     mark_destination(result, name, self.mode, self.copy_from,
                                      self.paste_to, self.dailies)
@@ -837,6 +849,7 @@ class CopyWorker(QThread):
         strict_fsync: bool = False,
         src_root: Path | None = None,
         dst_root: Path | None = None,
+        mirror_root: Path | None = None,
         journal_path: Path | None = None,
     ):
         super().__init__()
@@ -856,6 +869,7 @@ class CopyWorker(QThread):
             strict_fsync=strict_fsync,
             src_root=src_root,
             dst_root=dst_root,
+            mirror_root=mirror_root,
             io_stats=self.io,
             journal_path=journal_path,
             on_shot_started=lambda *a: self._enqueue("shot_started", a),
@@ -2008,6 +2022,9 @@ class KitsuDialog(QDialog):
         bottom.addWidget(self.count_lbl)
         bottom.addStretch(1)
 
+        self.btn_batch_kitsu = QPushButton("Batch Kitsu...")
+        self.btn_batch_kitsu.setToolTip("Update task status and optional comment for all checked shots in Kitsu")
+        self.btn_batch_kitsu.clicked.connect(self._on_batch_kitsu_update)
         self.btn_append = QPushButton("Append to Shot List")
         self.btn_replace = QPushButton("Replace Shot List")
         self.btn_replace.setStyleSheet("font-weight: bold;")
@@ -2015,6 +2032,7 @@ class KitsuDialog(QDialog):
         self.btn_append.clicked.connect(lambda: self._emit_import(replace=False))
         self.btn_replace.clicked.connect(lambda: self._emit_import(replace=True))
         self.btn_close.clicked.connect(self.accept)
+        bottom.addWidget(self.btn_batch_kitsu)
         bottom.addWidget(self.btn_append)
         bottom.addWidget(self.btn_replace)
         bottom.addWidget(self.btn_close)
@@ -2535,8 +2553,67 @@ class KitsuDialog(QDialog):
             self.count_lbl.setText(f"{selected} / {visible} filtered ({total} total)")
         else:
             self.count_lbl.setText(f"{selected} / {total} selected")
+        self.btn_batch_kitsu.setEnabled(selected > 0)
         self.btn_append.setEnabled(selected > 0)
         self.btn_replace.setEnabled(selected > 0)
+
+    def _on_batch_kitsu_update(self):
+        project_id = self.cmb_project.currentData() or ""
+        if not project_id or not self.client.access_token:
+            QMessageBox.warning(self, APP_NAME, "Connect to Kitsu and select a project first.")
+            return
+        checked_recs = []
+        for i in range(self.shot_tree.topLevelItemCount()):
+            it = self.shot_tree.topLevelItem(i)
+            if it.checkState(0) == Qt.CheckState.Checked:
+                idx = it.data(0, ROLE_INDEX)
+                if isinstance(idx, int) and idx < len(self._records):
+                    checked_recs.append(self._records[idx])
+        if not checked_recs:
+            return
+        task_types = sorted({
+            tname for rec in self._records for tname in (rec.get("tasks") or {}).keys()
+        }, key=str.lower)
+        statuses = sorted({
+            str(tinfo.get("status") or "").strip()
+            for rec in self._records
+            for tinfo in (rec.get("tasks") or {}).values()
+            if str(tinfo.get("status") or "").strip()
+        }, key=str.lower)
+        dlg = studio_dialogs.BatchKitsuUpdateDialog(len(checked_recs), task_types, statuses, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        task_col, status_name, comment_text = dlg.values()
+        if not task_col or not status_name:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        ok_cnt = 0
+        fail_msgs = []
+        try:
+            for rec in checked_recs:
+                sid = str(rec.get("id") or "")
+                if not sid:
+                    continue
+                try:
+                    self.client.update_shot_task(
+                        project_id=project_id,
+                        shot_id=sid,
+                        task_type_name=task_col,
+                        status_name=status_name,
+                        comment=comment_text,
+                    )
+                    ok_cnt += 1
+                except Exception as exc:
+                    fail_msgs.append(f"{rec.get('name', sid)}: {exc}")
+        finally:
+            QApplication.restoreOverrideCursor()
+        QMessageBox.information(
+            self,
+            APP_NAME,
+            f"Batch updated {ok_cnt} / {len(checked_recs)} shot(s) ({task_col} → {status_name})."
+            + ("\n\nErrors:\n" + "\n".join(fail_msgs[:5]) if fail_msgs else ""),
+        )
+        self._on_fetch_shots()
 
     def _emit_import(self, replace: bool):
         chosen = []
@@ -2570,6 +2647,7 @@ class KitsuPublishWorker(QThread):
         task_type_name: str = "Compositing",
         status_name: str = "ĐợiCheck",
         upload_mp4: bool = True,
+        burn_in_slate: bool = False,
         extra_targets: list[tuple[str, str]] | None = None,
     ):
         super().__init__()
@@ -2581,6 +2659,7 @@ class KitsuPublishWorker(QThread):
         self.task_type_name = task_type_name or "Compositing"
         self.status_name = status_name or "ĐợiCheck"
         self.upload_mp4 = upload_mp4
+        self.burn_in_slate = burn_in_slate
         self.extra_targets = list(extra_targets or [])
 
     def run(self):
@@ -2624,8 +2703,14 @@ class KitsuPublishWorker(QThread):
                 preview_file: Path | None = None
                 preview_kind = ""
                 if self.upload_mp4:
+                    slate = ""
+                    if self.burn_in_slate:
+                        ver_txt = self.shot.scan.version_text if self.shot.scan else ""
+                        slate = f"{self.shot.name} {ver_txt}".strip()
                     preview_file = shot_import.render_preview_mp4(
-                        self.source_files, td_path / f"{self.shot.name}_preview.mp4"
+                        self.source_files,
+                        td_path / f"{self.shot.name}_preview.mp4",
+                        burn_in_text=slate,
                     )
                     if preview_file:
                         preview_kind = "MP4 revision"
@@ -2864,6 +2949,12 @@ class MainWindow(QMainWindow):
         self._autosave.start(20000)         # save every 20 seconds
         self._paste_shortcut = QShortcut(QKeySequence.StandardKey.Paste, self)
         self._paste_shortcut.activated.connect(self.paste_from_clipboard)
+        self._palette_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
+        self._palette_shortcut.activated.connect(self.open_command_palette)
+        self._auto_publish_pending = False
+        self._watch_sig: tuple[int, int] | None = None
+        self._watch_timer = QTimer(self)
+        self._watch_timer.timeout.connect(self._on_watch_tick)
         self._ipc_server = None
         self._ipc_port_file = Path(__file__).resolve().parent / ".ipc_port.json"
         self._start_ipc_server()
@@ -2916,6 +3007,16 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.paste_edit, 2, 1)
         grid.addWidget(self.paste_btn, 2, 2)
         grid.addWidget(self.paste_preview, 3, 1, 1, 2)
+        self.chk_mirror = QCheckBox("MIRROR TO")
+        self.chk_mirror.setToolTip("Multi-Destination Mirror: read source once and write to PASTE TO + MIRROR TO simultaneously")
+        self.chk_mirror.toggled.connect(lambda _=False: self._update_controls())
+        self.mirror_edit = PathEdit("Optional second destination folder (mirror)")
+        self.mirror_btn = QPushButton("...")
+        self.mirror_btn.setFixedWidth(44)
+        self.mirror_btn.clicked.connect(lambda: self.browse_dir(self.mirror_edit))
+        grid.addWidget(self.chk_mirror, 4, 0)
+        grid.addWidget(self.mirror_edit, 4, 1)
+        grid.addWidget(self.mirror_btn, 4, 2)
         self.btn_swap = QPushButton("⇅")
         self.btn_swap.setFixedSize(36, path_height * 2 + 18)
         self.btn_swap.setStyleSheet("font-size: 16px; font-weight: bold;")
@@ -2960,12 +3061,18 @@ class MainWindow(QMainWindow):
         self.chk_kitsu_publish.toggled.connect(self._update_kitsu_publish_controls)
         sv.addWidget(self.chk_kitsu_publish)
 
+        mp4_row = QHBoxLayout()
+        mp4_row.setSpacing(6)
         self.chk_kitsu_mp4 = QCheckBox("UPLOAD MP4 PREVIEW")
         self.chk_kitsu_mp4.setChecked(True)
         self.chk_kitsu_mp4.setToolTip(
             "Encode published frames/movie to a lightweight MP4 via ffmpeg and upload as official Kitsu preview."
         )
-        sv.addWidget(self.chk_kitsu_mp4)
+        self.chk_kitsu_burnin = QCheckBox("BURN-IN SLATE")
+        self.chk_kitsu_burnin.setToolTip("Overlay shot name, version, and frame counter onto MP4 preview")
+        mp4_row.addWidget(self.chk_kitsu_mp4)
+        mp4_row.addWidget(self.chk_kitsu_burnin)
+        sv.addLayout(mp4_row)
 
         kitsu_target_row0 = QHBoxLayout()
         kitsu_target_row0.setSpacing(4)
@@ -3036,6 +3143,19 @@ class MainWindow(QMainWindow):
             self.scan_checks[key] = cb
             types_grid.addWidget(cb, idx // 2, idx % 2)
         sv.addLayout(types_grid)
+        auto_row = QHBoxLayout()
+        auto_row.setSpacing(6)
+        self.chk_deep_qc = QCheckBox("DEEP QC")
+        self.chk_deep_qc.setToolTip("Validate magic headers, 0-byte frames, and frame ranges during SCAN")
+        self.chk_watch_folder = QCheckBox("WATCH")
+        self.chk_watch_folder.setToolTip("Watch COPY FROM every 5s and auto-rescan when new files arrive")
+        self.chk_watch_folder.toggled.connect(self._on_watch_toggled)
+        self.chk_auto_publish = QCheckBox("AUTO-PUBLISH IPC")
+        self.chk_auto_publish.setToolTip("Hands-free: auto-scan & auto-start copy when shots arrive from JKrender+")
+        auto_row.addWidget(self.chk_deep_qc)
+        auto_row.addWidget(self.chk_watch_folder)
+        auto_row.addWidget(self.chk_auto_publish)
+        sv.addLayout(auto_row)
         sv.addStretch(1)
         row.addWidget(scan_box, 1)
 
@@ -3115,6 +3235,16 @@ class MainWindow(QMainWindow):
         self.btn_retry_failed.clicked.connect(self.on_retry_failed)
         for b in (self.btn_start, self.btn_pause, self.btn_stop):
             av.addWidget(b)
+        self.btn_dry_run = QPushButton("DRY RUN")
+        self.btn_dry_run.setMinimumHeight(28)
+        self.btn_dry_run.setToolTip("Simulate copy & Kitsu updates without writing any files")
+        self.btn_dry_run.clicked.connect(self.on_dry_run)
+        self.btn_radar = QPushButton("RADAR")
+        self.btn_radar.setMinimumHeight(28)
+        self.btn_radar.setToolTip("Studio Health & Bottleneck Radar (Ctrl+K for Command Palette)")
+        self.btn_radar.clicked.connect(self.open_studio_radar)
+        av.addWidget(self.btn_dry_run)
+        av.addWidget(self.btn_radar)
         av.addWidget(self.btn_retry_failed)
         av.addStretch(1)
         row.addWidget(actions_box, 0)
@@ -3307,7 +3437,7 @@ class MainWindow(QMainWindow):
         active = (not self._running) and (not self.chk_consistent_path.isChecked())
         self.chk_kitsu_publish.setEnabled(active)
         sub = active and self.chk_kitsu_publish.isChecked()
-        for w in (self.chk_kitsu_mp4, self.chk_kitsu_target0, self.chk_kitsu_target1, self.chk_kitsu_target2):
+        for w in (self.chk_kitsu_mp4, self.chk_kitsu_burnin, self.chk_kitsu_target0, self.chk_kitsu_target1, self.chk_kitsu_target2):
             w.setEnabled(sub)
         sub0 = sub and self.chk_kitsu_target0.isChecked()
         for w in (self.cmb_kitsu_task0, self.cmb_kitsu_status0):
@@ -3396,11 +3526,15 @@ class MainWindow(QMainWindow):
         self.btn_swap.setEnabled(not self._running)
         consistent = self.chk_consistent_path.isChecked()
         for w in (self.copy_edit, self.paste_edit, self.copy_btn, self.paste_btn,
+                  self.chk_mirror, self.chk_deep_qc, self.chk_watch_folder, self.chk_auto_publish,
                   self.chk_auto_threads, self.chk_verify, self.chk_consistent_path,
                   self.chk_skip, self.chk_overwrite, self.chk_skip_sys,
                   self.chk_sound, self.chk_sound_16, self.slider_vol,
                   *self.scan_checks.values()):
             w.setEnabled(not self._running)
+        self.mirror_edit.setEnabled(not self._running and self.chk_mirror.isChecked())
+        self.mirror_btn.setEnabled(not self._running and self.chk_mirror.isChecked())
+        self.btn_dry_run.setEnabled(not busy)
         self.spin_threads.setEnabled(not self._running and not self.chk_auto_threads.isChecked())
         self.cmb_hash.setEnabled(not self._running and self.chk_verify.isChecked())
         self.btn_retry_failed.setVisible(bool(self._failed_jobs))
@@ -3676,6 +3810,12 @@ class MainWindow(QMainWindow):
             "dailies": self.chk_dailies.isChecked(),
             "kitsu_publish": self.chk_kitsu_publish.isChecked(),
             "kitsu_upload_mp4": self.chk_kitsu_mp4.isChecked(),
+            "kitsu_burnin_slate": self.chk_kitsu_burnin.isChecked(),
+            "deep_qc": self.chk_deep_qc.isChecked(),
+            "watch_folder": self.chk_watch_folder.isChecked(),
+            "auto_publish_ipc": self.chk_auto_publish.isChecked(),
+            "mirror_enabled": self.chk_mirror.isChecked(),
+            "mirror_to": self.mirror_edit.text(),
             "kitsu_target0_enabled": self.chk_kitsu_target0.isChecked(),
             "kitsu_task_type0": self.cmb_kitsu_task0.currentText().strip(),
             "kitsu_status0": self.cmb_kitsu_status0.currentText().strip(),
@@ -4049,7 +4189,9 @@ class MainWindow(QMainWindow):
                     act_use.triggered.connect(
                         lambda _=False, i=index, p=spath: self.use_suggested_folder(i, p)
                     )
-            act_kitsu_now = menu.addAction("Update Kitsu Now")
+            act_kitsu_now = menu.addAction(
+                f"Update Kitsu Now ({len(selected_indices)})" if len(selected_indices) > 1 else "Update Kitsu Now"
+            )
             can_kitsu = bool(
                 self._kitsu_client.access_token
                 and (self._kitsu_project_id or self._kitsu_config.get("project_id"))
@@ -4061,7 +4203,7 @@ class MainWindow(QMainWindow):
                 if can_kitsu else "Connect to Kitsu and select a project first"
             )
             act_kitsu_now.triggered.connect(
-                lambda _=False, i=index: self.update_kitsu_now(i)
+                lambda _=False, idxs=list(selected_indices): [self.update_kitsu_now(i) for i in idxs]
             )
             act_force = menu.addAction("Force copy")
             act_force.setCheckable(True)
@@ -4297,8 +4439,11 @@ class MainWindow(QMainWindow):
         self.log(f"{mode}: scanning {len(self.shots)} shot(s) under {copy_from} ...")
         paste_to = self._paste_to()
         dailies = self._dailies_name() if (mode == MODE_PUBLISH and self.chk_dailies.isChecked()) else ""
-        self.scan_worker = ScanWorker([s.name for s in self.shots], copy_from,
-                                      mode, config[2], config[3], paste_to, dailies)
+        self.scan_worker = ScanWorker(
+            [s.name for s in self.shots], copy_from,
+            mode, config[2], config[3], paste_to, dailies,
+            deep_qc=self.chk_deep_qc.isChecked(),
+        )
         self.scan_worker.finished_scan.connect(
             lambda results, error, cfg=config: self._on_scan_done(results, error, cfg))
         self.scan_worker.start()
@@ -4306,6 +4451,7 @@ class MainWindow(QMainWindow):
     def _on_scan_done(self, results: list, error: str, config: tuple):
         self._scanning = False
         if error:
+            self._auto_publish_pending = False
             self.log(f"Scan failed: {error}")
             QMessageBox.critical(self, APP_NAME, f"Scan failed:\n{error}")
         else:
@@ -4316,7 +4462,8 @@ class MainWindow(QMainWindow):
             self.scan_config = config
             copied = sum(1 for s in self.shots if s.scan and s.scan.copied)
             ok = sum(1 for s in self.shots if s.scan and not s.scan.copied
-                     and frames_match(s.scan.found, s.frames) and s.scan.found)
+                     and frames_match(s.scan.found, s.frames) and s.scan.found
+                     and s.scan.qc_healthy)
             mism = sum(1 for s in self.shots if s.scan and not s.scan.copied
                        and s.scan.found and not frames_match(s.scan.found, s.frames))
             none = sum(1 for s in self.shots if not s.scan or (s.scan.found == 0 and not s.scan.copied))
@@ -4334,64 +4481,85 @@ class MainWindow(QMainWindow):
         self.refresh_tree()
         self._update_previews()
         self._update_controls()
+        if self._auto_publish_pending and not error:
+            self._auto_publish_pending = False
+            self.on_start(skip_confirm=True)
 
     # ---------- START / PAUSE / STOP ----------
-    def on_start(self):
-        if self._busy():
-            return
-        if not self.scan_config or not any(s.scan for s in self.shots):
-            QMessageBox.information(self, APP_NAME, "Scan first: press LOCAL or PUBLISH.")
-            return
-        mode = self.scan_config[0]
-        if self._current_config(mode) != self.scan_config:
-            QMessageBox.warning(self, APP_NAME,
-                                "Settings changed since the last scan.\n"
-                                "Press LOCAL or PUBLISH again.")
-            return
-        copy_from = self._copy_from()
-        paste_to = self._paste_to()
-        if paste_to is None:
-            QMessageBox.warning(self, APP_NAME, "PASTE TO folder is empty.")
-            return
-        if self._is_inside(paste_to, copy_from):
-            QMessageBox.warning(self, APP_NAME, "PASTE TO cannot be inside COPY FROM.")
-            return
-
-        dailies = self._dailies_name() if (mode == MODE_PUBLISH and self.chk_dailies.isChecked()) else ""
-        for used in (copy_from, paste_to):
-            if used is not None:
-                self.remember_path(str(used))
+    def _collect_plans(self, mode: str, copy_from: Path | None, paste_to: Path, dailies: str):
         overwrite_all = self.chk_overwrite.isChecked()
-        plans, total = [], 0
+        plans, total, version_diffs = [], 0, []
         for i, shot in enumerate(self.shots):
-            # Shots with a count mismatch, no files, or already done are skipped
             if (shot.scan is None or shot.state == "done" or shot.scan.found == 0
+                    or (not shot.scan.qc_healthy and not shot.force_copy)
                     or (not frames_match(shot.scan.found, shot.frames) and not shot.force_copy)
                     or (shot.scan.copied and not (overwrite_all or shot.force_copy))):
                 continue
             jobs = build_jobs(shot, mode, copy_from, paste_to, dailies)
             if not jobs:
                 continue
+            if mode == MODE_PUBLISH and shot.scan.units:
+                dst_parent = (paste_to / dailies) if dailies else paste_to
+                vdiff = qc_inspector.compare_version_frames(
+                    len(jobs), dst_parent, shot.scan.units[0].path.name, shot.name
+                )
+                if vdiff:
+                    version_diffs.append(vdiff)
             plans.append((i, shot.frames, jobs,
                           overwrite_all or shot.force_overwrite or shot.force_copy))
             total += len(jobs)
+        return plans, total, overwrite_all, version_diffs
+
+    def on_start(self, skip_confirm: bool = False):
+        if self._busy():
+            return
+        if not self.scan_config or not any(s.scan for s in self.shots):
+            if not skip_confirm:
+                QMessageBox.information(self, APP_NAME, "Scan first: press SCAN.")
+            return
+        mode = self.scan_config[0]
+        if self._current_config(mode) != self.scan_config:
+            if not skip_confirm:
+                QMessageBox.warning(self, APP_NAME,
+                                    "Settings changed since the last scan.\n"
+                                    "Press SCAN again.")
+            return
+        copy_from = self._copy_from()
+        paste_to = self._paste_to()
+        if paste_to is None:
+            if not skip_confirm:
+                QMessageBox.warning(self, APP_NAME, "PASTE TO folder is empty.")
+            return
+        if self._is_inside(paste_to, copy_from):
+            if not skip_confirm:
+                QMessageBox.warning(self, APP_NAME, "PASTE TO cannot be inside COPY FROM.")
+            return
+
+        dailies = self._dailies_name() if (mode == MODE_PUBLISH and self.chk_dailies.isChecked()) else ""
+        for used in (copy_from, paste_to):
+            if used is not None:
+                self.remember_path(str(used))
+        plans, total, overwrite_all, version_diffs = self._collect_plans(mode, copy_from, paste_to, dailies)
         if not plans:
-            QMessageBox.information(self, APP_NAME,
-                                    "No shot is ready to copy.\n"
-                                    "Shots with mismatched frames or no files are skipped.")
+            if not skip_confirm:
+                QMessageBox.information(self, APP_NAME,
+                                        "No shot is ready to copy.\n"
+                                        "Shots with mismatched frames, QC failures, or no files are skipped.")
             return
 
         check = preflight([(p[2], p[3]) for p in plans], paste_to)
         if not check["writable"]:
-            QMessageBox.warning(self, APP_NAME, f"PASTE TO cannot be written to:\n{paste_to}")
+            if not skip_confirm:
+                QMessageBox.warning(self, APP_NAME, f"PASTE TO cannot be written to:\n{paste_to}")
             return
         summary = (f"{check['to_copy']} file(s) to copy, {format_bytes(check['need'])} needed"
                    + (f", {format_bytes(check['free'])} free" if check["free"] is not None else ""))
         if check["free"] is not None and check["need"] > check["free"]:
-            QMessageBox.warning(self, APP_NAME,
-                                f"Not enough free space on the destination.\n\n{summary}")
+            if not skip_confirm:
+                QMessageBox.warning(self, APP_NAME,
+                                    f"Not enough free space on the destination.\n\n{summary}")
             return
-        warnings = []
+        warnings = list(version_diffs)
         if check["empty"]:
             warnings.append(f"{check['empty']} source file(s) are empty (0 bytes)")
         if check["long_paths"]:
@@ -4403,16 +4571,141 @@ class MainWindow(QMainWindow):
         self.log(f"Pre-check: {summary}")
         for warning in warnings:
             self.log(f"Pre-check warning: {warning}", C_YELLOW)
-        extra = "\n\n" + summary + ("\n" + "\n".join(warnings) if warnings else "")
-        answer = QMessageBox.question(
-            self, APP_NAME,
-            f"{mode}: copy {len(plans)} shot(s), {total} file(s)?\n\n"
-            f"Mode: {'OVERWRITE' if overwrite_all else 'SKIP existing files'}\n"
-            f"To: {paste_to}{os.sep}" + (f"{dailies}{os.sep}" if dailies else "") + extra)
-        if answer != QMessageBox.StandardButton.Yes:
-            return
+        if not skip_confirm:
+            extra = "\n\n" + summary + ("\n" + "\n".join(warnings) if warnings else "")
+            answer = QMessageBox.question(
+                self, APP_NAME,
+                f"{mode}: copy {len(plans)} shot(s), {total} file(s)?\n\n"
+                f"Mode: {'OVERWRITE' if overwrite_all else 'SKIP existing files'}\n"
+                f"To: {paste_to}{os.sep}" + (f"{dailies}{os.sep}" if dailies else "") + extra)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
 
         self._launch_copy_worker(plans, total, mode, overwrite_all, dailies, copy_from, paste_to)
+
+    def _mirror_to(self) -> Path | None:
+        if not self.chk_mirror.isChecked():
+            return None
+        txt = self.mirror_edit.text().strip().strip('"').strip()
+        return Path(txt) if txt else None
+
+    def on_dry_run(self):
+        if self._busy():
+            return
+        if not self.scan_config or not any(s.scan for s in self.shots):
+            QMessageBox.information(self, APP_NAME, "Scan first: press SCAN.")
+            return
+        mode = self.scan_config[0]
+        copy_from = self._copy_from()
+        paste_to = self._paste_to()
+        if paste_to is None:
+            QMessageBox.warning(self, APP_NAME, "PASTE TO folder is empty.")
+            return
+        dailies = self._dailies_name() if (mode == MODE_PUBLISH and self.chk_dailies.isChecked()) else ""
+        plans, total, overwrite_all, version_diffs = self._collect_plans(mode, copy_from, paste_to, dailies)
+        if not plans:
+            QMessageBox.information(self, APP_NAME, "No shot is ready to copy.")
+            return
+        check = preflight([(p[2], p[3]) for p in plans], paste_to)
+        rows = []
+        vdiff_map = {}
+        for vd in version_diffs:
+            for idx, _fr, _jb, _ow in plans:
+                if self.shots[idx].name in vd:
+                    vdiff_map[self.shots[idx].name] = vd
+        for idx, _frames, jobs, _ow in plans:
+            s = self.shots[idx]
+            sz = sum(src.stat().st_size for src, _ in jobs if src.exists())
+            dst_sample = str(jobs[0][1].parent) if jobs else str(paste_to)
+            note = vdiff_map.get(s.name, "Ready")
+            rows.append({
+                "shot": s.name,
+                "files": len(jobs),
+                "size": format_bytes(sz),
+                "dest": dst_sample,
+                "note": note,
+                "warn": s.name in vdiff_map,
+            })
+        mirror = self._mirror_to()
+        summary = (
+            f"Simulation: {len(plans)} shot(s), {total} file(s), "
+            f"{format_bytes(check['need'])} needed"
+            + (f", Mirror → {mirror}" if mirror else "")
+        )
+        kitsu_summary = ""
+        if mode == MODE_PUBLISH and self.chk_kitsu_publish.isChecked():
+            t_list = []
+            if self.chk_kitsu_target0.isChecked():
+                t_list.append(f"{self.cmb_kitsu_task0.currentText()} → {self.cmb_kitsu_status0.currentText()}")
+            if self.chk_kitsu_target1.isChecked():
+                t_list.append(f"{self.cmb_kitsu_task.currentText()} → {self.cmb_kitsu_status.currentText()}")
+            if self.chk_kitsu_target2.isChecked():
+                t_list.append(f"{self.cmb_kitsu_task2.currentText()} → {self.cmb_kitsu_status2.currentText()}")
+            if t_list:
+                kitsu_summary = "Kitsu updates on finish: " + ", ".join(t_list)
+        dlg = studio_dialogs.DryRunDialog(rows, summary, kitsu_summary, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.start_requested:
+            self.on_start(skip_confirm=True)
+
+    def open_studio_radar(self):
+        studio_dialogs.StudioHealthDialog(self.shots, log_dir() / "history.csv", parent=self).exec()
+
+    def open_command_palette(self):
+        entries = [
+            ("Scan Shots", "Action", lambda: self.start_scan(self._effective_mode())),
+            ("Start Copy", "Action", self.on_start),
+            ("Dry-Run Simulation", "Action", self.on_dry_run),
+            ("Studio Health & Bottleneck Radar", "Action", self.open_studio_radar),
+            ("Connect / Fetch from Kitsu...", "Kitsu", self.open_kitsu_dialog),
+            ("Paste from Clipboard (Ctrl+V)", "Import", self.paste_from_clipboard),
+            ("Toggle Watch Folder", "Automation", self.chk_watch_folder.toggle),
+            ("Toggle Deep QC", "QC", self.chk_deep_qc.toggle),
+            ("Swap COPY FROM / PASTE TO", "Paths", self.swap_paths),
+            ("Clear Shot List", "Action", self.clear_shots),
+        ]
+        for idx, shot in enumerate(self.shots):
+            entries.append((f"Jump to shot: {shot.name}", "Shot", lambda i=idx: self._jump_to_shot(i)))
+        dlg = studio_dialogs.CommandPaletteDialog(entries, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and callable(dlg.chosen_callback):
+            dlg.chosen_callback()
+
+    def _jump_to_shot(self, index: int):
+        item = self.items.get(index)
+        if item is None:
+            return
+        self.tree.clearSelection()
+        item.setSelected(True)
+        self.tree.setCurrentItem(item)
+        self.tree.scrollToItem(item)
+        self._update_previews()
+
+    def _on_watch_toggled(self, checked: bool):
+        if checked:
+            self._watch_sig = None
+            self._watch_timer.start(5000)
+            self.log("Watch Folder enabled (polling every 5s).")
+        else:
+            self._watch_timer.stop()
+            self.log("Watch Folder stopped.")
+
+    def _on_watch_tick(self):
+        if self._busy() or not self.shots:
+            return
+        copy_from = self._copy_from()
+        if copy_from is None or not copy_from.is_dir():
+            return
+        try:
+            entries = list(os.scandir(copy_from))
+            sig = (len(entries), max((e.stat().st_mtime_ns for e in entries), default=0))
+        except OSError:
+            return
+        if self._watch_sig is None:
+            self._watch_sig = sig
+            return
+        if sig != self._watch_sig:
+            self._watch_sig = sig
+            self.log("Watch Folder detected changes — rescanning...")
+            self.start_scan(self._effective_mode())
 
     def _launch_copy_worker(self, plans, total: int, mode: str, overwrite_all: bool,
                             dailies: str, copy_from: Path | None, paste_to: Path | None):
@@ -4440,6 +4733,7 @@ class MainWindow(QMainWindow):
             hash_kind=hash_kind,
         )
         journal_path = (self.recorder.dir / "transfer_journal.jsonl") if self.recorder else None
+        mirror_root = self._mirror_to()
         self.worker = CopyWorker(
             plans,
             self.io,
@@ -4448,6 +4742,7 @@ class MainWindow(QMainWindow):
             hash_kind=hash_kind,
             src_root=copy_from,
             dst_root=paste_to,
+            mirror_root=mirror_root,
             journal_path=journal_path,
         )
         self.worker.shot_started.connect(self._on_shot_started)
@@ -4649,6 +4944,7 @@ class MainWindow(QMainWindow):
             task_type_name=primary_task,
             status_name=primary_status,
             upload_mp4=self.chk_kitsu_mp4.isChecked(),
+            burn_in_slate=self.chk_kitsu_burnin.isChecked(),
             extra_targets=extra_targets,
         )
         worker.done.connect(lambda _name, msg: self.log(msg))
@@ -4695,6 +4991,12 @@ class MainWindow(QMainWindow):
             "dailies": self.chk_dailies.isChecked(),
             "kitsu_publish": self.chk_kitsu_publish.isChecked(),
             "kitsu_upload_mp4": self.chk_kitsu_mp4.isChecked(),
+            "kitsu_burnin_slate": self.chk_kitsu_burnin.isChecked(),
+            "deep_qc": self.chk_deep_qc.isChecked(),
+            "watch_folder": self.chk_watch_folder.isChecked(),
+            "auto_publish_ipc": self.chk_auto_publish.isChecked(),
+            "mirror_enabled": self.chk_mirror.isChecked(),
+            "mirror_to": self.mirror_edit.text(),
             "kitsu_target0_enabled": self.chk_kitsu_target0.isChecked(),
             "kitsu_task_type0": self.cmb_kitsu_task0.currentText().strip(),
             "kitsu_status0": self.cmb_kitsu_status0.currentText().strip(),
@@ -4781,6 +5083,12 @@ class MainWindow(QMainWindow):
         self.chk_dailies.setChecked(bool(data.get("dailies", False)))
         self.chk_kitsu_publish.setChecked(bool(data.get("kitsu_publish", True)))
         self.chk_kitsu_mp4.setChecked(bool(data.get("kitsu_upload_mp4", True)))
+        self.chk_kitsu_burnin.setChecked(bool(data.get("kitsu_burnin_slate", False)))
+        self.chk_deep_qc.setChecked(bool(data.get("deep_qc", False)))
+        self.chk_auto_publish.setChecked(bool(data.get("auto_publish_ipc", False)))
+        self.chk_mirror.setChecked(bool(data.get("mirror_enabled", False)))
+        self.mirror_edit.setText(str(data.get("mirror_to") or ""))
+        self.chk_watch_folder.setChecked(bool(data.get("watch_folder", False)))
         self.chk_kitsu_target0.setChecked(bool(data.get("kitsu_target0_enabled", False)))
         if data.get("kitsu_task_type0"):
             self.cmb_kitsu_task0.setEditText(str(data["kitsu_task_type0"]))
@@ -4968,9 +5276,12 @@ class MainWindow(QMainWindow):
             self.showNormal()
         self.raise_()
         self.activateWindow()
+        if self.chk_auto_publish.isChecked() and self._copy_from() and self._paste_to():
+            self._auto_publish_pending = True
+            self.start_scan(self._effective_mode())
 
     def closeEvent(self, event):
-        for tmr in (self._io_timer, self._autosave, self._preview_timer):
+        for tmr in (self._io_timer, self._autosave, self._preview_timer, self._watch_timer):
             if tmr is not None and tmr.isActive():
                 tmr.stop()
         if self._running and self.worker is not None:

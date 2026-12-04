@@ -117,7 +117,32 @@ def capture_first_frame_jpg(files: list[Path], out_path: Path) -> Path | None:
     return None
 
 
-def render_preview_mp4(files: list[Path], out_path: Path, fps: float = 24.0) -> Path | None:
+def build_preview_vf(burn_in_text: str = "") -> str:
+    """Build ffmpeg -vf filter chain with optional bottom slate + frame counter."""
+    base = "scale='min(1280,iw)':-2"
+    text = (burn_in_text or "").strip()
+    if not text:
+        return base
+    safe = (
+        text.replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+        .replace("%", "\\%")
+    )
+    draw = (
+        f"drawbox=y=ih-28:color=black@0.55:width=iw:height=28:t=fill,"
+        f"drawtext=text='{safe}  |  F\\:%{{frame_num}}':"
+        f"x=10:y=h-21:fontsize=14:fontcolor=white"
+    )
+    return f"{base},{draw}"
+
+
+def render_preview_mp4(
+    files: list[Path],
+    out_path: Path,
+    fps: float = 24.0,
+    burn_in_text: str = "",
+) -> Path | None:
     """Encode an image sequence or movie into a lightweight H.264 MP4 preview for Kitsu."""
     if not files:
         return None
@@ -131,23 +156,27 @@ def render_preview_mp4(files: list[Path], out_path: Path, fps: float = 24.0) -> 
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     first_ext = candidates[0].suffix.lower()
+    vf_candidates = [build_preview_vf(burn_in_text)]
+    if burn_in_text.strip():
+        vf_candidates.append("scale='min(1280,iw)':-2")
 
     if first_ext in (".mov", ".mp4", ".m4v", ".avi", ".mkv"):
-        cmd = [
-            ffmpeg, "-y", "-loglevel", "error",
-            "-i", str(candidates[0]),
-            "-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-vf", "scale='min(1280,iw)':-2",
-            "-preset", "fast", "-crf", "23", "-an",
-            "-movflags", "+faststart",
-            str(out_path),
-        ]
-        try:
-            res = subprocess.run(cmd, capture_output=True, timeout=90, check=False)
-            if res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
-                return out_path
-        except (OSError, subprocess.SubprocessError):
-            pass
+        for vf in vf_candidates:
+            cmd = [
+                ffmpeg, "-y", "-loglevel", "error",
+                "-i", str(candidates[0]),
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-vf", vf,
+                "-preset", "fast", "-crf", "23", "-an",
+                "-movflags", "+faststart",
+                str(out_path),
+            ]
+            try:
+                res = subprocess.run(cmd, capture_output=True, timeout=90, check=False)
+                if res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
+                    return out_path
+            except (OSError, subprocess.SubprocessError):
+                pass
         return None
 
     img_exts = {".exr", ".dpx", ".png", ".jpg", ".jpeg", ".tif", ".tiff"}
@@ -168,21 +197,22 @@ def render_preview_mp4(files: list[Path], out_path: Path, fps: float = 24.0) -> 
         lines.append(f"file '{escaped_last}'")
         concat_file.write_text("\n".join(lines), encoding="utf-8")
 
-        cmd = [ffmpeg, "-y", "-loglevel", "error"]
-        if first_ext == ".exr":
-            cmd += ["-apply_trc", "iec61966_2_1"]
-        cmd += [
-            "-f", "concat", "-safe", "0", "-i", str(concat_file),
-            "-vsync", "vfr",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-vf", "scale='min(1280,iw)':-2",
-            "-preset", "fast", "-crf", "23", "-an",
-            "-movflags", "+faststart",
-            str(out_path),
-        ]
-        res = subprocess.run(cmd, capture_output=True, timeout=120, check=False)
-        if res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
-            return out_path
+        for vf in vf_candidates:
+            cmd = [ffmpeg, "-y", "-loglevel", "error"]
+            if first_ext == ".exr":
+                cmd += ["-apply_trc", "iec61966_2_1"]
+            cmd += [
+                "-f", "concat", "-safe", "0", "-i", str(concat_file),
+                "-vsync", "vfr",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-vf", vf,
+                "-preset", "fast", "-crf", "23", "-an",
+                "-movflags", "+faststart",
+                str(out_path),
+            ]
+            res = subprocess.run(cmd, capture_output=True, timeout=120, check=False)
+            if res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
+                return out_path
     except (OSError, subprocess.SubprocessError):
         pass
     finally:

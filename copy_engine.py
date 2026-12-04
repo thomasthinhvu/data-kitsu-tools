@@ -535,13 +535,18 @@ def _copy_once_sync(
     paused: threading.Event,
     stop: threading.Event,
     stats=None,
+    mirror_tmp_lp: Optional[str] = None,
 ) -> str:
     buf = pool.acquire(chunk_size)
     view = memoryview(buf)
     hasher = _StreamHasher(hash_kind)
+    fout_mirror = None
     try:
         with open(src_lp, "rb", buffering=0) as fin, open(tmp_lp, "wb", buffering=0) as fout:
             preallocate_file(fout, src_size)
+            if mirror_tmp_lp:
+                fout_mirror = open(mirror_tmp_lp, "wb", buffering=0)
+                preallocate_file(fout_mirror, src_size)
             while True:
                 _wait_if_paused(paused, stop)
                 if stats is not None:
@@ -551,6 +556,8 @@ def _copy_once_sync(
                     n = fin.readinto(view) or 0
                     if n:
                         fout.write(view[:n])
+                        if fout_mirror is not None:
+                            fout_mirror.write(view[:n])
                 finally:
                     if stats is not None:
                         stats.end_io(n)
@@ -561,8 +568,17 @@ def _copy_once_sync(
             fout.flush()
             if strict_fsync:
                 os.fsync(fout.fileno())
+            if fout_mirror is not None:
+                fout_mirror.flush()
+                if strict_fsync:
+                    os.fsync(fout_mirror.fileno())
         return hasher.hexdigest()
     finally:
+        if fout_mirror is not None:
+            try:
+                fout_mirror.close()
+            except OSError:
+                pass
         pool.release(buf)
 
 
@@ -577,6 +593,7 @@ def _copy_once_async_pipeline(
     paused: threading.Event,
     stop: threading.Event,
     stats=None,
+    mirror_tmp_lp: Optional[str] = None,
 ) -> str:
     """Overlapped reader -> bounded queue -> writer pipeline for large files."""
     q: queue.Queue = queue.Queue(maxsize=PIPELINE_QUEUE_DEPTH)
@@ -584,9 +601,13 @@ def _copy_once_async_pipeline(
     hasher = _StreamHasher(hash_kind)
 
     def _writer():
+        fout_mirror = None
         try:
             with open(tmp_lp, "wb", buffering=0) as fout:
                 preallocate_file(fout, src_size)
+                if mirror_tmp_lp:
+                    fout_mirror = open(mirror_tmp_lp, "wb", buffering=0)
+                    preallocate_file(fout_mirror, src_size)
                 while True:
                     item = q.get()
                     if item is None:
@@ -599,6 +620,8 @@ def _copy_once_async_pipeline(
                             stats.begin_io()
                         try:
                             fout.write(memoryview(buf)[:n])
+                            if fout_mirror is not None:
+                                fout_mirror.write(memoryview(buf)[:n])
                         finally:
                             if stats is not None:
                                 stats.end_io(n)
@@ -607,6 +630,10 @@ def _copy_once_async_pipeline(
                 fout.flush()
                 if strict_fsync:
                     os.fsync(fout.fileno())
+                if fout_mirror is not None:
+                    fout_mirror.flush()
+                    if strict_fsync:
+                        os.fsync(fout_mirror.fileno())
         except BaseException as exc:
             writer_err.append(exc)
             # Drain remaining queued buffers so reader doesn't deadlock
@@ -617,6 +644,12 @@ def _copy_once_async_pipeline(
                     break
                 if leftover is not None:
                     pool.release(leftover[0])
+        finally:
+            if fout_mirror is not None:
+                try:
+                    fout_mirror.close()
+                except OSError:
+                    pass
 
     wt = threading.Thread(target=_writer, name="CopyWriter", daemon=True)
     wt.start()
@@ -692,8 +725,9 @@ def copy_single_file(
     src_root: Optional[Path] = None,
     dst_root: Optional[Path] = None,
     reconnect_barrier: Optional[ReconnectBarrier] = None,
+    mirror_dst: Optional[Path] = None,
 ) -> CopyResult:
-    """Copy one file with retries, reconnect handling, and optional checksum verification."""
+    """Copy one file with retries, reconnect handling, mirror destination, and optional checksum verification."""
     t0 = time.monotonic()
     if stop.is_set():
         return CopyResult(status="stopped", seconds=time.monotonic() - t0)
@@ -706,6 +740,10 @@ def copy_single_file(
     dst_lp = win_long_path(dst)
     tmp_path = dst.with_name(dst.name + ".part")
     tmp_lp = win_long_path(tmp_path)
+
+    mirror_lp = win_long_path(mirror_dst) if mirror_dst is not None else None
+    mirror_tmp_path = mirror_dst.with_name(mirror_dst.name + ".part") if mirror_dst is not None else None
+    mirror_tmp_lp = win_long_path(mirror_tmp_path) if mirror_tmp_path is not None else None
 
     # Skip check
     try:
@@ -745,17 +783,21 @@ def copy_single_file(
             _wait_if_paused(paused, stop)
             src_size = os.stat(src_lp).st_size
             _ensure_parent_dir(dst)
+            if mirror_dst is not None:
+                _ensure_parent_dir(mirror_dst)
             chunk_size = local_pool.choose_chunk_size(src_size, buffer_profile)
 
             if use_async_pipeline and src_size >= LARGE_FILE_THRESHOLD:
                 checksum = _copy_once_async_pipeline(
                     src_lp, tmp_lp, src_size, chunk_size, local_pool,
                     effective_hash, strict_fsync, paused, stop, stats,
+                    mirror_tmp_lp=mirror_tmp_lp,
                 )
             else:
                 checksum = _copy_once_sync(
                     src_lp, tmp_lp, src_size, chunk_size, local_pool,
                     effective_hash, strict_fsync, paused, stop, stats,
+                    mirror_tmp_lp=mirror_tmp_lp,
                 )
 
             verified = False
@@ -766,6 +808,13 @@ def copy_single_file(
                         f"Checksum mismatch ({effective_hash}) for {dst.name}: "
                         f"src={checksum} dst={dst_checksum}"
                     )
+                if mirror_tmp_path is not None:
+                    mir_checksum = hash_file(mirror_tmp_path, effective_hash, chunk_size=chunk_size, stop_event=stop)
+                    if mir_checksum != checksum:
+                        raise ChecksumMismatchError(
+                            f"Mirror checksum mismatch ({effective_hash}) for {dst.name}: "
+                            f"src={checksum} mirror={mir_checksum}"
+                        )
                 verified = True
 
             try:
@@ -773,6 +822,12 @@ def copy_single_file(
             except OSError:
                 pass
             os.replace(tmp_lp, dst_lp)
+            if mirror_tmp_lp is not None and mirror_lp is not None:
+                try:
+                    shutil.copystat(src_lp, mirror_tmp_lp)
+                except OSError:
+                    pass
+                os.replace(mirror_tmp_lp, mirror_lp)
 
             return CopyResult(
                 status="copied",
@@ -785,10 +840,14 @@ def copy_single_file(
 
         except StoppedError:
             _remove_quiet(tmp_path)
+            if mirror_tmp_path is not None:
+                _remove_quiet(mirror_tmp_path)
             return CopyResult(status="stopped", seconds=time.monotonic() - t0, retries=retries)
 
         except Exception as exc:
             _remove_quiet(tmp_path)
+            if mirror_tmp_path is not None:
+                _remove_quiet(mirror_tmp_path)
             kind = classify_error(exc, src_root, dst_root)
             if kind == "disconnected" and reconnect_barrier is not None:
                 ok = reconnect_barrier.wait_for_reconnect(str(exc), stop)
@@ -958,6 +1017,7 @@ class _QueuedJob:
     src: Path
     dst: Path
     overwrite: bool
+    mirror_dst: Optional[Path] = None
 
 
 class TransferEngine:
@@ -976,6 +1036,7 @@ class TransferEngine:
         reconnect_poll_s: float = DEFAULT_RECONNECT_POLL_S,
         src_root: Optional[Path] = None,
         dst_root: Optional[Path] = None,
+        mirror_root: Optional[Path] = None,
         io_stats=None,
         journal_path: Optional[Path] = None,
         pool: Optional[DynamicBufferPool] = None,
@@ -992,6 +1053,7 @@ class TransferEngine:
         self.retry_delays = retry_delays
         self.io_stats = io_stats
         self.pool = pool or DynamicBufferPool()
+        self.mirror_root = mirror_root
 
         self.pause_event = threading.Event()
         self.stop_event = threading.Event()
@@ -1094,6 +1156,7 @@ class TransferEngine:
             src_root=self.src_root,
             dst_root=self.dst_root,
             reconnect_barrier=self.reconnect_barrier,
+            mirror_dst=job.mirror_dst,
         )
 
     def run(self) -> str:
@@ -1123,7 +1186,13 @@ class TransferEngine:
                 self._shot_done[index] = 0
                 self._shot_states[index] = "pending"
             for src, dst in jobs:
-                queue_jobs.append(_QueuedJob(index, src, dst, overwrite))
+                m_dst = None
+                if self.mirror_root is not None and self.dst_root is not None:
+                    try:
+                        m_dst = self.mirror_root / dst.relative_to(self.dst_root)
+                    except ValueError:
+                        m_dst = self.mirror_root / dst.parent.name / dst.name
+                queue_jobs.append(_QueuedJob(index, src, dst, overwrite, mirror_dst=m_dst))
 
         window_limit = max(2, self.threads * 2)
         in_flight: dict[concurrent.futures.Future, _QueuedJob] = {}

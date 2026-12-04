@@ -97,6 +97,13 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-04]
+  - **Version 2.6.1:**
+    - **Bộ nâng cấp toàn diện Cấp 1–4:**
+      - **Batch Kitsu Actions:** thêm nút `Batch Kitsu...` trong `KitsuDialog` và `Update Kitsu Now (N)` cho nhiều shot đang chọn.
+      - **Deep Frame/Header QC & Smart Version Compare (`qc_inspector.py`):** thêm tuỳ chọn `DEEP QC` (kiểm tra magic header EXR/DPX/MOV/PNG/JPG/TIF, frame 0-byte và frame thiếu) cùng cảnh báo lệch số frame so với version cũ trên đích.
+      - **Auto-Slate Burn-in MP4:** thêm tuỳ chọn `BURN-IN SLATE` chèn tên shot, version và số frame vào video preview Kitsu.
+      - **Multi-Destination Mirror, Watch Folder & Auto-Publish IPC:** thêm `MIRROR TO` (đọc nguồn 1 lần, ghi song song 2 đích trong `copy_engine.py`), `WATCH` tự quét lại mỗi 5 giây khi có file mới, và `AUTO-PUBLISH IPC` tự động scan/copy/publish khi nhận lệnh từ `JKrender+`.
+      - **Dry-Run Simulation, Command Palette (`Ctrl+K`) & Studio Health Radar (`studio_dialogs.py`):** thêm nút `DRY RUN`, bảng lệnh nhanh `Ctrl+K`, và bảng thống kê tốc độ/trạng thái `RADAR`.
   - **Version 2.6:**
     - **Bộ lọc Kitsu trực quan theo cột (`KitsuDialog`):** thay các menu thả xuống bằng 4 cột trực quan (**PREPARE**, **COMPOSITING**, **ASSIGNATIONS**, **OTHER COLUMNS**) với các nút trạng thái bấm chọn nhiều mục cùng lúc kèm đếm số shot, màu phân biệt trạng thái, nút `All` theo từng cột, bộ đếm `Showing X / Y shots`, `Clear Filters`, và **Saved Filter Presets**.
 - [26-12-03]
