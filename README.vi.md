@@ -96,6 +96,9 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-04]
+  - **Version 2.6:**
+    - **Bộ lọc Kitsu trực quan theo cột (`KitsuDialog`):** thay các menu thả xuống bằng 4 cột trực quan (**PREPARE**, **COMPOSITING**, **ASSIGNATIONS**, **OTHER COLUMNS**) với các nút trạng thái bấm chọn nhiều mục cùng lúc kèm đếm số shot, màu phân biệt trạng thái, nút `All` theo từng cột, bộ đếm `Showing X / Y shots`, `Clear Filters`, và **Saved Filter Presets**.
 - [26-12-03]
   - **Version 2.5.1:** sửa lỗi `SyntaxError` do dư dòng `else:` trong `MainWindow.__init__`, đồng bộ Kitsu Docker SSO, và thêm `.ipc_port.json` vào `.gitignore`.
   - **Version 2.5:** sửa fallback tách tên shot từ `output_path` trong `add_external_shots`, và sửa lỗi nút `Publish` bên `JKrender+` không tự mở app Data Kitsu Tools khi chạy trong Nuke (hỗ trợ WindowsApps Python, `.venv`, và xóa các biến môi trường `PYTHONHOME`/`QT_*` của Nuke khi spawn).

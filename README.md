@@ -88,6 +88,9 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-04]
+  - **Version 2.6:**
+    - **Visual Column Filter Matrix (`KitsuDialog`):** replaced the filter dropdowns with side-by-side visual columns (**PREPARE**, **COMPOSITING**, **ASSIGNATIONS**, **OTHER COLUMNS**) featuring clickable multi-select status pills with live shot counts, color-coded accents, per-column `All` reset, `Showing X / Y shots` counter, `Clear Filters`, and **Saved Filter Presets**.
 - [26-12-03]
   - **Version 2.5.1:** fixed duplicate `else:` `SyntaxError` in `MainWindow.__init__`, included Kitsu Docker SSO support, and ignored runtime `.ipc_port.json` in git.
   - **Version 2.5:** fixed `add_external_shots` fallback parsing of `output_path` via `parse_nuke_write_shots`, and fixed `JKrender+` Publish auto-launch when Data Kitsu Tools is closed (supports WindowsApps Python, `.venv`, and strips Nuke `PYTHONHOME`/`QT_*` env vars).

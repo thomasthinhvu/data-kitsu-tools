@@ -116,7 +116,49 @@ def run_tests():
     test_naming_rules()
     test_reel_tag_and_publish()
     test_nuke_write_paste()
+    test_kitsu_column_filter()
     print("ALL CORE TESTS PASSED")
+
+
+def test_kitsu_column_filter():
+    r1 = {
+        "name": "HHCC_SC01_010",
+        "episode": "EP01",
+        "sequence": "SC01",
+        "assignees": ["Tom"],
+        "assignee_ids": ["u1"],
+        "tasks": {
+            "Prepare": {"status": "Approved"},
+            "Compositing": {"status": "WIP"},
+            "Rendering": {"status": "ĐợiCheck"},
+        },
+    }
+    r2 = {
+        "name": "HHCC_SC01_020",
+        "episode": "EP01",
+        "sequence": "SC01",
+        "assignees": [],
+        "assignee_ids": [],
+        "tasks": {
+            "Prepare": {"status": "WIP"},
+            "Compositing": {"status": "ĐợiCheck"},
+            "Rendering": {"status": "Approved"},
+        },
+    }
+    # OR within column (Compositing = WIP or ĐợiCheck)
+    assert dkt.filter_kitsu_record(r1, comp_statuses={"WIP", "ĐợiCheck"})
+    assert dkt.filter_kitsu_record(r2, comp_statuses={"WIP", "ĐợiCheck"})
+    # AND across columns (Prepare=Approved AND Compositing=WIP)
+    assert dkt.filter_kitsu_record(r1, prep_statuses={"Approved"}, comp_statuses={"WIP"})
+    assert not dkt.filter_kitsu_record(r2, prep_statuses={"Approved"}, comp_statuses={"WIP"})
+    # Assignees: __ME__ and __NONE__
+    assert dkt.filter_kitsu_record(r1, assignees={"__ME__"}, me_id="u1")
+    assert not dkt.filter_kitsu_record(r2, assignees={"__ME__"}, me_id="u1")
+    assert dkt.filter_kitsu_record(r2, assignees={"__NONE__"})
+    # Other column filter
+    assert dkt.filter_kitsu_record(r1, other_col="Rendering", other_statuses={"ĐợiCheck"})
+    assert not dkt.filter_kitsu_record(r2, other_col="Rendering", other_statuses={"ĐợiCheck"})
+    print("kitsu column filter test passed")
 
 
 def test_nuke_write_paste():

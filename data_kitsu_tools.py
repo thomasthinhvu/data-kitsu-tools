@@ -49,13 +49,13 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog,
     QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QRadioButton, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QTreeWidget,
+    QRadioButton, QScrollArea, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget, QMenu, QInputDialog, QDialog,
     QToolButton, QSpinBox, QCompleter,
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.5.1"
+APP_VERSION = "2.6"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -1555,6 +1555,213 @@ class KitsuThumbWorker(QThread):
                 self.thumb_ready.emit(idx, data)
 
 
+def _kitsu_task_status_for(rec: dict, col_name: str) -> str:
+    tasks = rec.get("tasks") or {}
+    if col_name in tasks:
+        return str(tasks[col_name].get("status") or "").strip()
+    low = col_name.lower()
+    for tname, tinfo in tasks.items():
+        if tname.lower() == low:
+            return str(tinfo.get("status") or "").strip()
+    return ""
+
+
+def filter_kitsu_record(
+    rec: dict,
+    *,
+    needle: str = "",
+    haystack: str = "",
+    assignees: set[str] | None = None,
+    prep_statuses: set[str] | None = None,
+    comp_statuses: set[str] | None = None,
+    other_col: str = "",
+    other_statuses: set[str] | None = None,
+    me_id: str = "",
+    me_name: str = "",
+) -> bool:
+    """Return True if a Kitsu shot record satisfies all active column filters."""
+    if needle:
+        target = haystack or " ".join(
+            [
+                str(rec.get("name") or ""),
+                str(rec.get("episode") or ""),
+                str(rec.get("sequence") or ""),
+                ", ".join(rec.get("assignees") or []),
+                _kitsu_task_status_for(rec, "Prepare"),
+                _kitsu_task_status_for(rec, "Compositing"),
+            ]
+        ).lower()
+        if needle not in target:
+            return False
+
+    if assignees:
+        rec_assignees = rec.get("assignees") or []
+        rec_ids = rec.get("assignee_ids") or []
+        matched_assignee = False
+        for af in assignees:
+            if af == "__NONE__" and not rec_assignees:
+                matched_assignee = True
+                break
+            if af == "__ME__" and (
+                (me_id and me_id in rec_ids)
+                or (me_name and any(str(a).lower() == me_name for a in rec_assignees))
+            ):
+                matched_assignee = True
+                break
+            if af not in ("__NONE__", "__ME__") and af in rec_assignees:
+                matched_assignee = True
+                break
+        if not matched_assignee:
+            return False
+
+    if prep_statuses:
+        if _kitsu_task_status_for(rec, "Prepare") not in prep_statuses:
+            return False
+
+    if comp_statuses:
+        if _kitsu_task_status_for(rec, "Compositing") not in comp_statuses:
+            return False
+
+    if other_col or other_statuses:
+        tasks = rec.get("tasks") or {}
+        if other_col:
+            st = _kitsu_task_status_for(rec, other_col)
+            if other_statuses:
+                if st not in other_statuses:
+                    return False
+            elif other_col not in tasks and not st:
+                return False
+        elif other_statuses:
+            if not any(
+                tname.lower() not in ("prepare", "compositing")
+                and str(tinfo.get("status") or "").strip() in other_statuses
+                for tname, tinfo in tasks.items()
+            ):
+                return False
+
+    return True
+
+
+def _kitsu_status_accent(label: str) -> str:
+    low = label.lower()
+    if any(k in low for k in ("approv", "done", "final", "ok")):
+        return "#4cd964"
+    if any(k in low for k in ("retake", "reject", "error", "hold")):
+        return "#ff5c5c"
+    if any(k in low for k in ("đợi", "wait", "check", "review", "wfa")):
+        return "#ff9f43"
+    if any(k in low for k in ("wip", "doing", "làm", "progress")):
+        return "#3aa0ff"
+    return "#8a8f98"
+
+
+class _KitsuFilterColumn(QFrame):
+    """Visual column filter with a header, 'All' reset button, and multi-select status pills."""
+
+    changed = Signal()
+
+    def __init__(self, title: str, parent=None):
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setStyleSheet(
+            "_KitsuFilterColumn { background: #23252b; border: 1px solid #353942; border-radius: 5px; }"
+        )
+        self._buttons: dict[str, QPushButton] = {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(6, 5, 6, 5)
+        root.setSpacing(4)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(4)
+        self.lbl_title = QLabel(title)
+        self.lbl_title.setStyleSheet("font-weight: bold; font-size: 11px; color: #d8dce3; border: none;")
+        self.btn_all = QPushButton("All")
+        self.btn_all.setFixedHeight(20)
+        self.btn_all.setStyleSheet("font-size: 10px; padding: 1px 7px;")
+        self.btn_all.clicked.connect(self.clear_selection)
+        hdr.addWidget(self.lbl_title, 1)
+        hdr.addWidget(self.btn_all)
+        root.addLayout(hdr)
+
+        self.header_extra = QVBoxLayout()
+        self.header_extra.setContentsMargins(0, 0, 0, 0)
+        self.header_extra.setSpacing(2)
+        root.addLayout(self.header_extra)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setFixedHeight(108)
+        self.scroll.setStyleSheet("background: transparent; border: none;")
+
+        self._body = QWidget()
+        self._body.setStyleSheet("background: transparent;")
+        self._body_lay = QVBoxLayout(self._body)
+        self._body_lay.setContentsMargins(0, 0, 2, 0)
+        self._body_lay.setSpacing(3)
+        self._body_lay.addStretch(1)
+        self.scroll.setWidget(self._body)
+        root.addWidget(self.scroll)
+        self._update_all_btn()
+
+    def set_items(self, items: list[tuple[str, str, int]], preserve: set[str] | None = None):
+        """Populate pills: list of (label, value, count)."""
+        selected = set(preserve) if preserve is not None else self.selected_values()
+        while self._body_lay.count() > 1:
+            it = self._body_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self._buttons.clear()
+
+        for label, val, cnt in items:
+            text = f"{label} ({cnt})" if cnt >= 0 else label
+            btn = QPushButton(text)
+            btn.setCheckable(True)
+            btn.setChecked(val in selected)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            accent = _kitsu_status_accent(label)
+            btn.setStyleSheet(
+                f"QPushButton {{ text-align: left; padding: 3px 7px; font-size: 11px; "
+                f"background: #2b2e36; border: 1px solid #3c404b; border-left: 3px solid {accent}; border-radius: 3px; }}"
+                f"QPushButton:hover {{ background: #343842; }}"
+                f"QPushButton:checked {{ background: #1f446b; border: 1px solid #4c9aff; border-left: 3px solid {accent}; color: #ffffff; font-weight: bold; }}"
+            )
+            btn.toggled.connect(self._on_btn_toggled)
+            self._buttons[val] = btn
+            self._body_lay.insertWidget(self._body_lay.count() - 1, btn)
+        self._update_all_btn()
+
+    def selected_values(self) -> set[str]:
+        return {val for val, btn in self._buttons.items() if btn.isChecked()}
+
+    def set_selected_values(self, values: set[str]):
+        for val, btn in self._buttons.items():
+            btn.blockSignals(True)
+            btn.setChecked(val in values)
+            btn.blockSignals(False)
+        self._update_all_btn()
+
+    def clear_selection(self):
+        if not self.selected_values():
+            return
+        self.set_selected_values(set())
+        self.changed.emit()
+
+    def _on_btn_toggled(self, _checked: bool):
+        self._update_all_btn()
+        self.changed.emit()
+
+    def _update_all_btn(self):
+        is_all = not self.selected_values()
+        self.btn_all.setEnabled(not is_all)
+        self.btn_all.setStyleSheet(
+            "font-size: 10px; padding: 1px 7px; font-weight: bold; color: #5cd67d;"
+            if is_all else "font-size: 10px; padding: 1px 7px;"
+        )
+
+
 class KitsuDialog(QDialog):
     """Connect to a Kitsu server, browse projects/episodes/sequences, and import shots."""
 
@@ -1699,43 +1906,67 @@ class KitsuDialog(QDialog):
         self.search_edit.textChanged.connect(self._apply_filter)
         fg.addWidget(self.search_edit, 2, 1, 1, 4)
 
-        # Task & Assignment filters (Assignations, Prepare, Compositing, Other columns)
-        fg.addWidget(QLabel("Assignations"), 3, 0)
-        self.cmb_assignee = QComboBox()
-        self.cmb_assignee.addItem("All Assignees", "")
-        self.cmb_assignee.currentIndexChanged.connect(self._apply_filter)
-        fg.addWidget(self.cmb_assignee, 3, 1)
+        # Visual Column Filter Matrix (Prepare, Compositing, Assignations, Other Columns)
+        cols_row = QHBoxLayout()
+        cols_row.setSpacing(6)
 
-        fg.addWidget(QLabel("Prepare"), 3, 2)
-        self.cmb_prepare = QComboBox()
-        self.cmb_prepare.addItem("All", "")
-        self.cmb_prepare.currentIndexChanged.connect(self._apply_filter)
-        fg.addWidget(self.cmb_prepare, 3, 3)
+        self.flt_prepare = _KitsuFilterColumn("PREPARE")
+        self.flt_prepare.changed.connect(self._apply_filter)
+        cols_row.addWidget(self.flt_prepare, 1)
 
-        comp_row = QHBoxLayout()
-        comp_row.addWidget(QLabel("Compositing"))
-        self.cmb_compositing = QComboBox()
-        self.cmb_compositing.addItem("All", "")
-        self.cmb_compositing.currentIndexChanged.connect(self._apply_filter)
-        comp_row.addWidget(self.cmb_compositing, 1)
-        fg.addLayout(comp_row, 3, 4)
+        self.flt_compositing = _KitsuFilterColumn("COMPOSITING")
+        self.flt_compositing.changed.connect(self._apply_filter)
+        cols_row.addWidget(self.flt_compositing, 1)
 
-        fg.addWidget(QLabel("Other Column"), 4, 0)
+        self.flt_assignee = _KitsuFilterColumn("ASSIGNATIONS")
+        self.flt_assignee.changed.connect(self._apply_filter)
+        cols_row.addWidget(self.flt_assignee, 1)
+
+        self.flt_other = _KitsuFilterColumn("OTHER COLUMNS")
         self.cmb_other_col = QComboBox()
         self.cmb_other_col.addItem("Any Column", "")
         self.cmb_other_col.currentIndexChanged.connect(self._on_other_col_changed)
-        fg.addWidget(self.cmb_other_col, 4, 1)
+        self.flt_other.header_extra.addWidget(self.cmb_other_col)
+        self.flt_other.changed.connect(self._apply_filter)
+        cols_row.addWidget(self.flt_other, 1)
 
-        fg.addWidget(QLabel("Column Status"), 4, 2)
-        self.cmb_other_status = QComboBox()
-        self.cmb_other_status.addItem("All", "")
-        self.cmb_other_status.currentIndexChanged.connect(self._apply_filter)
-        fg.addWidget(self.cmb_other_status, 4, 3)
+        fg.addLayout(cols_row, 3, 0, 1, 5)
+
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(6)
+        self.filter_summary_lbl = QLabel("Showing 0 / 0 shots")
+        self.filter_summary_lbl.setStyleSheet("color: #9aa0a8; font-size: 11px;")
+        self.btn_clear_filters = QPushButton("Clear Filters")
+        self.btn_clear_filters.setFixedHeight(24)
+        self.btn_clear_filters.clicked.connect(self._clear_all_filters)
+
+        meta_row.addWidget(self.filter_summary_lbl)
+        meta_row.addWidget(self.btn_clear_filters)
+        meta_row.addSpacing(10)
+        meta_row.addWidget(QLabel("Preset:"))
+        self.cmb_filter_preset = QComboBox()
+        self.cmb_filter_preset.setMinimumWidth(140)
+        self.cmb_filter_preset.addItem("(Select preset)", "")
+        self.cmb_filter_preset.currentIndexChanged.connect(self._on_filter_preset_selected)
+        self.btn_save_filter_preset = QPushButton("Save")
+        self.btn_save_filter_preset.setFixedHeight(24)
+        self.btn_save_filter_preset.setToolTip("Save current column filters as a quick preset")
+        self.btn_save_filter_preset.clicked.connect(self._save_filter_preset)
+        self.btn_del_filter_preset = QPushButton("Del")
+        self.btn_del_filter_preset.setFixedHeight(24)
+        self.btn_del_filter_preset.setToolTip("Delete selected filter preset")
+        self.btn_del_filter_preset.clicked.connect(self._delete_filter_preset)
+
+        meta_row.addWidget(self.cmb_filter_preset)
+        meta_row.addWidget(self.btn_save_filter_preset)
+        meta_row.addWidget(self.btn_del_filter_preset)
+        meta_row.addStretch(1)
 
         self.chk_thumbs = QCheckBox("Thumbnails")
         self.chk_thumbs.setToolTip("Load shot preview thumbnails from Kitsu")
         self.chk_thumbs.toggled.connect(self._maybe_load_thumbnails)
-        fg.addWidget(self.chk_thumbs, 4, 4)
+        meta_row.addWidget(self.chk_thumbs)
+        fg.addLayout(meta_row, 4, 0, 1, 5)
 
         layout.addWidget(filter_box)
 
@@ -1800,6 +2031,8 @@ class KitsuDialog(QDialog):
             self.rb_token.setChecked(True)
         else:
             self.rb_password.setChecked(True)
+        self._filter_presets: dict[str, dict] = dict(self.config.get("filter_presets") or {})
+        self._refresh_filter_presets_combo()
 
     def export_config(self) -> dict:
         tokens = self.client.get_tokens()
@@ -1812,6 +2045,7 @@ class KitsuDialog(QDialog):
             "project_id": self.cmb_project.currentData() or self.config.get("project_id", ""),
             "episode_id": self.cmb_episode.currentData() or "",
             "sequence_id": self.cmb_sequence.currentData() or "",
+            "filter_presets": dict(getattr(self, "_filter_presets", {})),
         }
 
     def _update_auth_fields(self):
@@ -2012,66 +2246,147 @@ class KitsuDialog(QDialog):
         return ""
 
     def _populate_task_filters(self):
-        assignees: set[str] = set()
-        prep_statuses: set[str] = set()
-        comp_statuses: set[str] = set()
+        assignee_counts: dict[str, int] = {}
+        prep_counts: dict[str, int] = {}
+        comp_counts: dict[str, int] = {}
         other_cols: set[str] = set()
+        me_count = 0
+        unassigned_count = 0
+        me_id = str((self.client.user or {}).get("id") or "")
+        me_name = str((self.client.user or {}).get("full_name") or "").lower()
 
         for rec in self._records:
-            for a in rec.get("assignees") or []:
+            rec_assignees = rec.get("assignees") or []
+            rec_ids = rec.get("assignee_ids") or []
+            if not rec_assignees:
+                unassigned_count += 1
+            if (me_id and me_id in rec_ids) or (me_name and any(str(a).lower() == me_name for a in rec_assignees)):
+                me_count += 1
+            for a in rec_assignees:
                 if a:
-                    assignees.add(str(a))
+                    sa = str(a)
+                    assignee_counts[sa] = assignee_counts.get(sa, 0) + 1
             for tname, tinfo in (rec.get("tasks") or {}).items():
                 st = str(tinfo.get("status") or tinfo.get("status_short") or "").strip()
                 low = tname.lower()
                 if low == "prepare" and st:
-                    prep_statuses.add(st)
+                    prep_counts[st] = prep_counts.get(st, 0) + 1
                 elif low == "compositing" and st:
-                    comp_statuses.add(st)
+                    comp_counts[st] = comp_counts.get(st, 0) + 1
                 else:
                     other_cols.add(tname)
 
-        def _refill(cmb: QComboBox, items: list[tuple[str, str]]):
-            prev = cmb.currentData()
-            cmb.blockSignals(True)
-            cmb.clear()
-            for label, val in items:
-                cmb.addItem(label, val)
-            if prev:
-                idx = cmb.findData(prev)
-                if idx >= 0:
-                    cmb.setCurrentIndex(idx)
-            cmb.blockSignals(False)
+        assignee_items = [
+            ("Assigned to Me", "__ME__", me_count),
+            ("Unassigned", "__NONE__", unassigned_count),
+        ]
+        assignee_items.extend(
+            (a, a, assignee_counts[a]) for a in sorted(assignee_counts, key=str.lower)
+        )
+        self.flt_assignee.set_items(assignee_items)
+        self.flt_prepare.set_items([(s, s, prep_counts[s]) for s in sorted(prep_counts, key=str.lower)])
+        self.flt_compositing.set_items([(s, s, comp_counts[s]) for s in sorted(comp_counts, key=str.lower)])
 
-        assignee_items = [("All Assignees", ""), ("Assigned to Me", "__ME__"), ("Unassigned", "__NONE__")]
-        assignee_items.extend((a, a) for a in sorted(assignees, key=str.lower))
-        _refill(self.cmb_assignee, assignee_items)
-        _refill(self.cmb_prepare, [("All", "")] + [(s, s) for s in sorted(prep_statuses, key=str.lower)])
-        _refill(self.cmb_compositing, [("All", "")] + [(s, s) for s in sorted(comp_statuses, key=str.lower)])
-        _refill(self.cmb_other_col, [("Any Column", "")] + [(c, c) for c in sorted(other_cols, key=str.lower)])
+        prev_col = self.cmb_other_col.currentData() or ""
+        self.cmb_other_col.blockSignals(True)
+        self.cmb_other_col.clear()
+        self.cmb_other_col.addItem("Any Column", "")
+        for c in sorted(other_cols, key=str.lower):
+            self.cmb_other_col.addItem(c, c)
+        if prev_col:
+            idx = self.cmb_other_col.findData(prev_col)
+            if idx >= 0:
+                self.cmb_other_col.setCurrentIndex(idx)
+        self.cmb_other_col.blockSignals(False)
         self._on_other_col_changed()
 
     def _on_other_col_changed(self):
         col = self.cmb_other_col.currentData() or ""
-        statuses: set[str] = set()
+        status_counts: dict[str, int] = {}
         for rec in self._records:
             if col:
                 st = self._task_status_for(rec, col)
                 if st:
-                    statuses.add(st)
+                    status_counts[st] = status_counts.get(st, 0) + 1
             else:
+                seen_for_rec: set[str] = set()
                 for tname, tinfo in (rec.get("tasks") or {}).items():
                     if tname.lower() not in ("prepare", "compositing"):
                         st = str(tinfo.get("status") or "").strip()
-                        if st:
-                            statuses.add(st)
-        self.cmb_other_status.blockSignals(True)
-        self.cmb_other_status.clear()
-        self.cmb_other_status.addItem("All", "")
-        for s in sorted(statuses, key=str.lower):
-            self.cmb_other_status.addItem(s, s)
-        self.cmb_other_status.blockSignals(False)
+                        if st and st not in seen_for_rec:
+                            seen_for_rec.add(st)
+                            status_counts[st] = status_counts.get(st, 0) + 1
+        self.flt_other.set_items([(s, s, status_counts[s]) for s in sorted(status_counts, key=str.lower)])
         self._apply_filter()
+
+    def _clear_all_filters(self):
+        self.search_edit.clear()
+        self.flt_prepare.set_selected_values(set())
+        self.flt_compositing.set_selected_values(set())
+        self.flt_assignee.set_selected_values(set())
+        self.cmb_other_col.blockSignals(True)
+        self.cmb_other_col.setCurrentIndex(0)
+        self.cmb_other_col.blockSignals(False)
+        self.flt_other.set_selected_values(set())
+        self._on_other_col_changed()
+
+    def _refresh_filter_presets_combo(self):
+        if not hasattr(self, "cmb_filter_preset"):
+            return
+        cur = self.cmb_filter_preset.currentData() or ""
+        self.cmb_filter_preset.blockSignals(True)
+        self.cmb_filter_preset.clear()
+        self.cmb_filter_preset.addItem("(Select preset)", "")
+        for name in sorted(getattr(self, "_filter_presets", {}), key=str.lower):
+            self.cmb_filter_preset.addItem(name, name)
+        if cur:
+            idx = self.cmb_filter_preset.findData(cur)
+            if idx >= 0:
+                self.cmb_filter_preset.setCurrentIndex(idx)
+        self.cmb_filter_preset.blockSignals(False)
+
+    def _on_filter_preset_selected(self):
+        name = self.cmb_filter_preset.currentData() or ""
+        preset = getattr(self, "_filter_presets", {}).get(name)
+        if not isinstance(preset, dict):
+            return
+        self.flt_prepare.set_selected_values(set(preset.get("prepare") or []))
+        self.flt_compositing.set_selected_values(set(preset.get("compositing") or []))
+        self.flt_assignee.set_selected_values(set(preset.get("assignee") or []))
+        other_col = str(preset.get("other_col") or "")
+        self.cmb_other_col.blockSignals(True)
+        idx = self.cmb_other_col.findData(other_col)
+        self.cmb_other_col.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cmb_other_col.blockSignals(False)
+        self._on_other_col_changed()
+        self.flt_other.set_selected_values(set(preset.get("other_statuses") or []))
+        self._apply_filter()
+
+    def _save_filter_preset(self):
+        name, ok = QInputDialog.getText(self, "Save Filter Preset", "Preset name:")
+        name = name.strip() if ok else ""
+        if not name:
+            return
+        self._filter_presets[name] = {
+            "prepare": sorted(self.flt_prepare.selected_values()),
+            "compositing": sorted(self.flt_compositing.selected_values()),
+            "assignee": sorted(self.flt_assignee.selected_values()),
+            "other_col": self.cmb_other_col.currentData() or "",
+            "other_statuses": sorted(self.flt_other.selected_values()),
+        }
+        self._refresh_filter_presets_combo()
+        idx = self.cmb_filter_preset.findData(name)
+        if idx >= 0:
+            self.cmb_filter_preset.blockSignals(True)
+            self.cmb_filter_preset.setCurrentIndex(idx)
+            self.cmb_filter_preset.blockSignals(False)
+
+    def _delete_filter_preset(self):
+        name = self.cmb_filter_preset.currentData() or ""
+        if not name or name not in self._filter_presets:
+            return
+        del self._filter_presets[name]
+        self._refresh_filter_presets_combo()
 
     def _populate_shots(self):
         self._populate_task_filters()
@@ -2153,61 +2468,43 @@ class KitsuDialog(QDialog):
 
     def _apply_filter(self):
         needle = self.search_edit.text().strip().lower()
-        assignee_flt = self.cmb_assignee.currentData() or ""
-        prep_flt = self.cmb_prepare.currentData() or ""
-        comp_flt = self.cmb_compositing.currentData() or ""
+        assignees = self.flt_assignee.selected_values()
+        prep_statuses = self.flt_prepare.selected_values()
+        comp_statuses = self.flt_compositing.selected_values()
         other_col = self.cmb_other_col.currentData() or ""
-        other_status = self.cmb_other_status.currentData() or ""
+        other_statuses = self.flt_other.selected_values()
         me_id = str((self.client.user or {}).get("id") or "")
         me_name = str((self.client.user or {}).get("full_name") or "").lower()
 
-        for i in range(self.shot_tree.topLevelItemCount()):
+        total_rows = self.shot_tree.topLevelItemCount()
+        visible_rows = 0
+        for i in range(total_rows):
             item = self.shot_tree.topLevelItem(i)
             idx = item.data(0, ROLE_INDEX)
             rec = self._records[idx] if isinstance(idx, int) and idx < len(self._records) else {}
-            hidden = False
+            haystack = " ".join(item.text(c).lower() for c in (0, 1, 2, 4, 5, 6))
+            visible = filter_kitsu_record(
+                rec,
+                needle=needle,
+                haystack=haystack,
+                assignees=assignees,
+                prep_statuses=prep_statuses,
+                comp_statuses=comp_statuses,
+                other_col=other_col,
+                other_statuses=other_statuses,
+                me_id=me_id,
+                me_name=me_name,
+            )
+            item.setHidden(not visible)
+            if visible:
+                visible_rows += 1
 
-            if needle:
-                haystack = " ".join(item.text(c).lower() for c in (0, 1, 2, 4, 5, 6))
-                if needle not in haystack:
-                    hidden = True
-
-            if not hidden and assignee_flt:
-                rec_assignees = rec.get("assignees") or []
-                rec_ids = rec.get("assignee_ids") or []
-                if assignee_flt == "__NONE__":
-                    hidden = bool(rec_assignees)
-                elif assignee_flt == "__ME__":
-                    hidden = not (
-                        (me_id and me_id in rec_ids)
-                        or (me_name and any(a.lower() == me_name for a in rec_assignees))
-                    )
-                else:
-                    hidden = assignee_flt not in rec_assignees
-
-            if not hidden and prep_flt:
-                hidden = self._task_status_for(rec, "Prepare") != prep_flt
-
-            if not hidden and comp_flt:
-                hidden = self._task_status_for(rec, "Compositing") != comp_flt
-
-            if not hidden and (other_col or other_status):
-                tasks = rec.get("tasks") or {}
-                if other_col:
-                    st = self._task_status_for(rec, other_col)
-                    hidden = (st != other_status) if other_status else (other_col not in tasks)
-                else:
-                    hidden = not any(
-                        tname.lower() not in ("prepare", "compositing")
-                        and str(tinfo.get("status") or "") == other_status
-                        for tname, tinfo in tasks.items()
-                    )
-
-            item.setHidden(hidden)
+        if hasattr(self, "filter_summary_lbl"):
+            self.filter_summary_lbl.setText(f"Showing {visible_rows} / {total_rows} shots")
 
         # Auto-sync selection to visible (filtered) shots so hidden shots are not imported
         self.shot_tree.blockSignals(True)
-        for i in range(self.shot_tree.topLevelItemCount()):
+        for i in range(total_rows):
             it = self.shot_tree.topLevelItem(i)
             it.setCheckState(0, Qt.CheckState.Unchecked if it.isHidden() else Qt.CheckState.Checked)
         self.shot_tree.blockSignals(False)
