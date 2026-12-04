@@ -89,6 +89,8 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-04]
+  - **Version 2.6.2:**
+    - **Auto-split `prep` + `comp` tasks & auto-add newer versions on `SCAN`:** when a shot has both `prep` and `comp` folders (even with identical `_vNN` numbers), `SCAN` now splits it into two tracked tasks (`vNN-prep` and `vNN-comp`) instead of skipping `comp`. Also automatically detects shots with a newer version on `COPY FROM` than `PASTE TO`, adding them to `SHOTS LIST` and re-enabling `done` shots for copy.
   - **Version 2.6.1:**
     - **Full Studio Pipeline Suite (Tiers 1–4):**
       - **Batch Kitsu Actions:** added `Batch Kitsu...` inside `KitsuDialog` and multi-shot `Update Kitsu Now (N)` in the main context menu.

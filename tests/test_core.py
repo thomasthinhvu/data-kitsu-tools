@@ -117,7 +117,32 @@ def run_tests():
     test_reel_tag_and_publish()
     test_nuke_write_paste()
     test_kitsu_column_filter()
+    test_prep_comp_split_and_newer_version()
     print("ALL CORE TESTS PASSED")
+
+
+def test_prep_comp_split_and_newer_version():
+    tmp = Path(tempfile.mkdtemp(prefix="dkt_dept_"))
+    src = tmp / "src"
+    dst = tmp / "dst"
+    make(src / "FILM/R4_SC13/HHCC_SC13_0100/HHCC_SC13_0100_Tom_prep_v02", 5)
+    make(src / "FILM/TEASER/FILM/R4_SC13/HHCC_SC13_0100/HHCC_SC13_0100_Tom_comp_v02", 5)
+
+    matched = dkt.scan_source(src, ["HHCC_SC13_0100"])
+    split = dkt.analyze_shot_by_dept(
+        "HHCC_SC13_0100", matched["HHCC_SC13_0100"], dkt.MODE_PUBLISH, (".exr",), True
+    )
+    assert len(split) == 2, split
+    assert (split[0][0], split[0][1].version_text) == ("prep", "v02-prep"), split[0]
+    assert (split[1][0], split[1][1].version_text) == ("comp", "v02-comp"), split[1]
+
+    # Newer version on source vs destination (v02 on dst, v03 on src)
+    make(dst / "HHCC_SC13_0200_Tom_comp_v02", 3)
+    make(src / "FILM/R4_SC13/HHCC_SC13_0200/HHCC_SC13_0200_Tom_comp_v03", 3)
+    newer = dkt.find_newer_source_shots(src, dst, "", {"HHCC_SC13_0100"})
+    assert "HHCC_SC13_0200" in newer, newer
+    assert "HHCC_SC13_0100" not in newer, newer
+    print("prep/comp split & newer version test passed")
 
 
 def test_kitsu_column_filter():

@@ -57,7 +57,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.6.1"
+APP_VERSION = "2.6.2"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -160,6 +160,7 @@ class Shot:
     force_copy: bool = False        # user chose "Force copy": copy despite a frame mismatch, overwrite
     seq: str = ""                   # Sequence column of the CSV (shown in the SEQ column)
     kitsu_id: str = ""              # Kitsu shot ID when imported from Kitsu
+    dept: str = ""                  # "" | "prep" | "comp" when split by department
 
 
 def frames_text(frames) -> str:
@@ -445,6 +446,136 @@ def analyze_shot(name: str, matched, mode: str, exts, skip_system: bool) -> Scan
     return ScanResult(mode, units, best_unit.found, ", ".join(labels), best_unit.gaps)
 
 
+_DEPT_PREP_RE = re.compile(r"(?:^|[_\-\s])prep(?:[_\-\s]|$)", re.IGNORECASE)
+_DEPT_COMP_RE = re.compile(r"(?:^|[_\-\s])comp(?:[_\-\s]|$)", re.IGNORECASE)
+
+
+def detect_folder_dept(folder_name: str) -> str:
+    """Return 'prep', 'comp', or '' based on department token in folder name."""
+    if _DEPT_PREP_RE.search(folder_name):
+        return "prep"
+    if _DEPT_COMP_RE.search(folder_name):
+        return "comp"
+    return ""
+
+
+def _with_dept_suffix(version_text: str, dept: str) -> str:
+    if not dept or not version_text or version_text == "-":
+        return version_text
+    tag = f"-{dept}"
+    if version_text.endswith(tag):
+        return version_text
+    return f"{version_text}{tag}"
+
+
+def analyze_shot_by_dept(
+    name: str,
+    matched: list[Path],
+    mode: str,
+    exts,
+    skip_system: bool,
+    dept_filter: str = "",
+) -> list[tuple[str, ScanResult]]:
+    """Analyze a shot's matched folders, splitting into (prep, comp) when both exist."""
+    if dept_filter:
+        subset = [p for p in matched if detect_folder_dept(p.name) == dept_filter]
+        res = analyze_shot(name, subset or matched, mode, exts, skip_system)
+        res.version_text = _with_dept_suffix(res.version_text, dept_filter)
+        return [(dept_filter, res)]
+
+    prep_dirs = [p for p in matched if detect_folder_dept(p.name) == "prep"]
+    comp_dirs = [p for p in matched if detect_folder_dept(p.name) == "comp"]
+    if prep_dirs and comp_dirs:
+        res_prep = analyze_shot(name, prep_dirs, mode, exts, skip_system)
+        res_comp = analyze_shot(name, comp_dirs, mode, exts, skip_system)
+        if res_prep.found > 0 and res_comp.found > 0:
+            res_prep.version_text = _with_dept_suffix(res_prep.version_text, "prep")
+            res_comp.version_text = _with_dept_suffix(res_comp.version_text, "comp")
+            return [("prep", res_prep), ("comp", res_comp)]
+
+    return [("", analyze_shot(name, matched, mode, exts, skip_system))]
+
+
+def find_newer_source_shots(
+    copy_from: Path,
+    paste_to: Path | None,
+    dailies: str,
+    existing_names: set[str],
+    all_src_dirs: list[Path] | None = None,
+) -> list[str]:
+    """Find shot names in copy_from that have a strictly newer _vNN than on paste_to."""
+    if paste_to is None or not paste_to.is_dir():
+        return []
+
+    if all_src_dirs is None:
+        all_src_dirs = []
+        for dp, dns, _ in os.walk(copy_from):
+            dns[:] = [d for d in dns if not is_system_name(d)]
+            for d in dns:
+                all_src_dirs.append(Path(dp) / d)
+
+    src_entries: list[tuple[str, str, int]] = []
+    candidate_bases: list[str] = []
+    seen_bases: set[str] = set()
+    for p in all_src_dirs:
+        d = p.name
+        mv = VERSION_RE.search(d)
+        if not mv:
+            continue
+        ver = int(mv.group(1))
+        dept = detect_folder_dept(d)
+        gp = p.parent.name
+        if gp and d.lower().startswith(gp.lower() + "_"):
+            base = gp
+        else:
+            base = re.sub(r"(?:_[A-Za-z0-9]+)?_(?:prep|comp)_v\d+$", "", d, flags=re.IGNORECASE)
+            base = VERSION_RE.sub("", base)
+        if not base or base in existing_names:
+            continue
+        src_entries.append((base, dept, ver))
+        if base not in seen_bases:
+            seen_bases.add(base)
+            candidate_bases.append(base)
+
+    if not candidate_bases:
+        return []
+
+    dst_roots = [paste_to]
+    if dailies and (paste_to / dailies).is_dir():
+        dst_roots.append(paste_to / dailies)
+
+    idx = ShotIndex(candidate_bases)
+    dst_vers: dict[tuple[str, str], int] = {}
+    for root in dst_roots:
+        for dp, dns, _ in os.walk(root):
+            dns[:] = [d for d in dns if not is_system_name(d)]
+            for d in dns:
+                mv = VERSION_RE.search(d)
+                if not mv:
+                    continue
+                ver = int(mv.group(1))
+                dept = detect_folder_dept(d)
+                for base in idx.match_folder(d):
+                    base_low = base.lower()
+                    for key in ((base_low, dept), (base_low, "")):
+                        if ver > dst_vers.get(key, -1):
+                            dst_vers[key] = ver
+
+    if not dst_vers:
+        return []
+
+    newer: list[str] = []
+    seen_newer: set[str] = set()
+    for base, dept, ver in src_entries:
+        if base in seen_newer:
+            continue
+        dst_v = dst_vers.get((base.lower(), dept), dst_vers.get((base.lower(), ""), -1))
+        if 0 < dst_v < ver:
+            seen_newer.add(base)
+            newer.append(base)
+    return newer
+
+
 def destination_base(unit: Unit, mode: str, copy_from: Path, paste_to: Path, dailies: str) -> Path:
     """Folder on the destination that receives one unit."""
     if mode == MODE_LOCAL:
@@ -482,9 +613,14 @@ def mark_destination(result: ScanResult, name: str, mode: str, copy_from: Path,
         label = unit_label(base, name)
         if label not in labels:
             labels.append(label)
+    dept_suffix = ""
+    if result.version_text.endswith("-prep"):
+        dept_suffix = "-prep"
+    elif result.version_text.endswith("-comp"):
+        dept_suffix = "-comp"
     result.copied = True
     result.dest = str(first)
-    result.version_text = ", ".join(f"{label}-copied" for label in labels)
+    result.version_text = ", ".join(f"{label}{dept_suffix}-copied" for label in labels)
 
 
 def same_size(src: Path, dst: Path) -> bool:
@@ -793,9 +929,11 @@ class ScanWorker(QThread):
     finished_scan = Signal(object, str)     # (results list, error message)
 
     def __init__(self, names, copy_from: Path, mode: str, exts, skip_system: bool,
-                 paste_to: Path | None = None, dailies: str = "", deep_qc: bool = False):
+                 paste_to: Path | None = None, dailies: str = "", deep_qc: bool = False,
+                 depts: list[str] | None = None):
         super().__init__()
         self.names = names
+        self.depts = depts or [""] * len(names)
         self.copy_from = copy_from
         self.mode = mode
         self.exts = tuple(exts)
@@ -806,12 +944,31 @@ class ScanWorker(QThread):
 
     def run(self):
         try:
-            matched, all_dirs = _scan_source_with_dirs(self.copy_from, self.names)
-            results = [analyze_shot(n, matched[n], self.mode, self.exts, self.skip_system)
-                       for n in self.names]
-            missing_names = [n for n, r in zip(self.names, results) if r.found == 0]
+            _, all_dirs = _scan_source_with_dirs(self.copy_from, self.names)
+            newer_names = find_newer_source_shots(
+                self.copy_from, self.paste_to, self.dailies, set(self.names), all_src_dirs=all_dirs
+            )
+            all_names = list(self.names) + newer_names
+            matched = _scan_source_with_dirs(self.copy_from, all_names)[0] if newer_names else _scan_source_with_dirs(self.copy_from, self.names)[0]
+
+            # Build structured scan entries: (orig_idx_or_None, name, dept, ScanResult, auto_added)
+            out_entries = []
+            for idx, (name, dept_flt) in enumerate(zip(self.names, self.depts)):
+                for dept, result in analyze_shot_by_dept(
+                    name, matched[name], self.mode, self.exts, self.skip_system, dept_filter=dept_flt
+                ):
+                    out_entries.append((idx, name, dept, result, False))
+
+            for name in newer_names:
+                for dept, result in analyze_shot_by_dept(
+                    name, matched[name], self.mode, self.exts, self.skip_system
+                ):
+                    if result.found > 0:
+                        out_entries.append((None, name, dept, result, True))
+
+            missing_names = [n for _i, n, _d, r, _a in out_entries if r.found == 0]
             hints, suggested_paths = find_shot_hints(missing_names, self.copy_from, all_dirs)
-            for name, result in zip(self.names, results):
+            for _idx, name, _dept, result, _auto in out_entries:
                 result.source = str(self.copy_from)
                 if result.found == 0:
                     result.hint = hints.get(name, "")
@@ -823,7 +980,7 @@ class ScanWorker(QThread):
                 if self.paste_to is not None:
                     mark_destination(result, name, self.mode, self.copy_from,
                                      self.paste_to, self.dailies)
-            self.finished_scan.emit(results, "")
+            self.finished_scan.emit(out_entries, "")
         except Exception as exc:            # report to the GUI instead of crashing
             self.finished_scan.emit([], str(exc))
 
@@ -4443,6 +4600,7 @@ class MainWindow(QMainWindow):
             [s.name for s in self.shots], copy_from,
             mode, config[2], config[3], paste_to, dailies,
             deep_qc=self.chk_deep_qc.isChecked(),
+            depts=[s.dept for s in self.shots],
         )
         self.scan_worker.finished_scan.connect(
             lambda results, error, cfg=config: self._on_scan_done(results, error, cfg))
@@ -4455,10 +4613,53 @@ class MainWindow(QMainWindow):
             self.log(f"Scan failed: {error}")
             QMessageBox.critical(self, APP_NAME, f"Scan failed:\n{error}")
         else:
-            for shot, res in zip(self.shots, results):
-                shot.scan = res
-                if shot.state not in ("done", "partial"):
-                    shot.state = "scanned"
+            new_list: list[Shot] = []
+            auto_added: list[str] = []
+            split_shots: list[str] = []
+            seen_orig: set[int] = set()
+            for orig_idx, name, dept, res, is_auto in results:
+                if is_auto:
+                    s = Shot(name=name, frames=None, scan=res, state="scanned", dept=dept)
+                    new_list.append(s)
+                    if name not in auto_added:
+                        auto_added.append(name)
+                    continue
+                base = self.shots[orig_idx]
+                if orig_idx in seen_orig:
+                    # Second department task (x2) for the same shot
+                    s = Shot(
+                        name=base.name,
+                        frames=base.frames,
+                        scan=res,
+                        state="scanned",
+                        force_copy=base.force_copy,
+                        seq=base.seq,
+                        kitsu_id=base.kitsu_id,
+                        dept=dept,
+                    )
+                    if base.name not in split_shots:
+                        split_shots.append(base.name)
+                else:
+                    seen_orig.add(orig_idx)
+                    s = base
+                    s.dept = dept
+                    s.scan = res
+                    # If a newer/uncopied version is on source, re-enable done shot for copy
+                    if s.state == "done" and not res.copied and res.found > 0:
+                        s.state = "scanned"
+                        s.done = 0
+                        s.force_overwrite = False
+                    elif s.state not in ("done", "partial"):
+                        s.state = "scanned"
+                new_list.append(s)
+
+            if new_list:
+                self.shots = new_list
+            if split_shots:
+                self.log(f"Split prep + comp tasks for {len(split_shots)} shot(s): {', '.join(split_shots)}")
+            if auto_added:
+                self.log(f"Auto-added {len(auto_added)} shot(s) with newer version than destination: {', '.join(auto_added)}")
+
             self.scan_config = config
             copied = sum(1 for s in self.shots if s.scan and s.scan.copied)
             ok = sum(1 for s in self.shots if s.scan and not s.scan.copied
@@ -5024,7 +5225,7 @@ class MainWindow(QMainWindow):
             "shots": [
                 {"name": s.name, "frames": s.frames, "seq": s.seq, "state": s.state,
                  "done": s.done, "force_overwrite": s.force_overwrite,
-                 "force_copy": s.force_copy, "kitsu_id": s.kitsu_id}
+                 "force_copy": s.force_copy, "kitsu_id": s.kitsu_id, "dept": s.dept}
                 for s in self.shots
             ],
             "log": self.log_view.toPlainText(),
@@ -5152,7 +5353,8 @@ class MainWindow(QMainWindow):
             shot = Shot(name=str(item["name"]),
                         frames=None if frames is None else int(frames),
                         seq=str(item.get("seq", "")),
-                        kitsu_id=str(item.get("kitsu_id", "")))
+                        kitsu_id=str(item.get("kitsu_id", "")),
+                        dept=str(item.get("dept", "")))
             state = item.get("state", "new")
             if state == "copying":          # app was closed mid-copy: resume with overwrite
                 state = "partial"

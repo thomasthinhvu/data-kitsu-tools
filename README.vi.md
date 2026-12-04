@@ -97,6 +97,8 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-04]
+  - **Version 2.6.2:**
+    - **Tự động tách task `prep` + `comp` & tự thêm version mới hơn khi `SCAN`:** khi 1 shot có cả folder `prep` và `comp` (kể cả cùng số `_vNN`), `SCAN` tự động nhân đôi (x2) thành 2 dòng theo dõi với hậu tố `vNN-prep` và `vNN-comp` ở cột `VERSION` thay vì bỏ qua `comp`. Đồng thời tự động phát hiện shot có version trên `COPY FROM` mới hơn đích `PASTE TO` để thêm vào danh sách và mở lại các shot `done` sẵn sàng copy.
   - **Version 2.6.1:**
     - **Bộ nâng cấp toàn diện Cấp 1–4:**
       - **Batch Kitsu Actions:** thêm nút `Batch Kitsu...` trong `KitsuDialog` và `Update Kitsu Now (N)` cho nhiều shot đang chọn.
