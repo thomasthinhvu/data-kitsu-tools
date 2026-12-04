@@ -97,6 +97,8 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-04]
+  - **Version 2.6.3:**
+    - **Phát hiện trùng version ở nhiều đường dẫn khác nhau:** khi `SCAN` phát hiện cùng một `_vNN` cao nhất nằm ở từ 2 thư mục nguồn trở lên (nghi ngờ render nhầm đường dẫn), app tự động thêm cả các đường dẫn đó vào `SHOTS LIST`, gắn nhãn `(dup 1/N)`, tô **màu đỏ** (`duplicate_warning`) và tạm chặn copy cho tới khi bạn kiểm tra hoặc bật `Force copy`.
   - **Version 2.6.2:**
     - **Tự động tách task `prep` + `comp` & tự thêm version mới hơn khi `SCAN`:** khi 1 shot có cả folder `prep` và `comp` (kể cả cùng số `_vNN`), `SCAN` tự động nhân đôi (x2) thành 2 dòng theo dõi với hậu tố `vNN-prep` và `vNN-comp` ở cột `VERSION` thay vì bỏ qua `comp`. Đồng thời tự động phát hiện shot có version trên `COPY FROM` mới hơn đích `PASTE TO` để thêm vào danh sách và mở lại các shot `done` sẵn sàng copy.
   - **Version 2.6.1:**

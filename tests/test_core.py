@@ -142,6 +142,21 @@ def test_prep_comp_split_and_newer_version():
     newer = dkt.find_newer_source_shots(src, dst, "", {"HHCC_SC13_0100"})
     assert "HHCC_SC13_0200" in newer, newer
     assert "HHCC_SC13_0100" not in newer, newer
+
+    # Same version rendered to 2 different locations -> both added & flagged red
+    make(src / "DUP_A/HHCC_SC13_0300/HHCC_SC13_0300_Tom_comp_v02", 4)
+    make(src / "DUP_B/HHCC_SC13_0300/HHCC_SC13_0300_Tom_comp_v02", 4)
+    matched_dup = dkt.scan_source(src, ["HHCC_SC13_0300"])
+    dup_entries = dkt.analyze_shot_by_dept(
+        "HHCC_SC13_0300", matched_dup["HHCC_SC13_0300"], dkt.MODE_PUBLISH, (".exr",), True
+    )
+    assert len(dup_entries) == 2, dup_entries
+    assert all(r.duplicate_warning for _, r in dup_entries), dup_entries
+    assert "(dup 1/2)" in dup_entries[0][1].version_text
+    assert "(dup 2/2)" in dup_entries[1][1].version_text
+    s_dup = dkt.Shot("HHCC_SC13_0300", 4, scan=dup_entries[0][1])
+    assert dkt.row_style(s_dup).get("color") == dkt.C_RED
+    assert dkt.shot_problem(s_dup)[0] == dkt.C_RED
     print("prep/comp split & newer version test passed")
 
 

@@ -57,7 +57,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.6.2"
+APP_VERSION = "2.6.3"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -147,6 +147,7 @@ class ScanResult:
     suggested_folders: list = field(default_factory=list)
     qc_summary: str = ""
     qc_healthy: bool = True
+    duplicate_warning: str = ""
 
 
 @dataclass
@@ -468,6 +469,52 @@ def _with_dept_suffix(version_text: str, dept: str) -> str:
     return f"{version_text}{tag}"
 
 
+def _analyze_publish_group(
+    name: str,
+    matched: list[Path],
+    exts,
+    skip_system: bool,
+    dept: str = "",
+) -> list[tuple[str, ScanResult]]:
+    """Analyze a PUBLISH group; if highest _vNN appears in multiple locations, emit all of them flagged."""
+    best, best_v = latest_version(matched)
+    if best is None:
+        return [(dept, ScanResult(MODE_PUBLISH, [], 0, "-", []))]
+
+    same_ver_dirs = sorted(
+        {
+            p: p for p in matched
+            if (m := VERSION_RE.search(p.name)) and int(m.group(1)) == best_v
+        }.values(),
+        key=lambda p: str(p).lower(),
+    )
+    if len(same_ver_dirs) <= 1:
+        res = analyze_shot(name, matched, MODE_PUBLISH, exts, skip_system)
+        res.version_text = _with_dept_suffix(res.version_text, dept)
+        return [(dept, res)]
+
+    out: list[tuple[str, ScanResult]] = []
+    warn = (
+        f"Duplicate v{best_v:02d}"
+        + (f"-{dept}" if dept else "")
+        + f" found in {len(same_ver_dirs)} different locations (possible wrong render path)"
+    )
+    for idx_d, d in enumerate(same_ver_dirs, start=1):
+        files = direct_files(d, exts, skip_system)
+        lbl = _with_dept_suffix(unit_label(d, name), dept)
+        unit = Unit(d, lbl, len(files), frame_gaps(files), tree_files(d, exts, skip_system))
+        res = ScanResult(
+            MODE_PUBLISH,
+            [unit],
+            unit.found,
+            f"{lbl} (dup {idx_d}/{len(same_ver_dirs)})",
+            unit.gaps,
+            duplicate_warning=warn,
+        )
+        out.append((dept, res))
+    return out
+
+
 def analyze_shot_by_dept(
     name: str,
     matched: list[Path],
@@ -476,9 +523,11 @@ def analyze_shot_by_dept(
     skip_system: bool,
     dept_filter: str = "",
 ) -> list[tuple[str, ScanResult]]:
-    """Analyze a shot's matched folders, splitting into (prep, comp) when both exist."""
+    """Analyze a shot's matched folders, splitting into (prep, comp) and flagging duplicate locations."""
     if dept_filter:
         subset = [p for p in matched if detect_folder_dept(p.name) == dept_filter]
+        if mode == MODE_PUBLISH:
+            return _analyze_publish_group(name, subset or matched, exts, skip_system, dept=dept_filter)
         res = analyze_shot(name, subset or matched, mode, exts, skip_system)
         res.version_text = _with_dept_suffix(res.version_text, dept_filter)
         return [(dept_filter, res)]
@@ -486,13 +535,21 @@ def analyze_shot_by_dept(
     prep_dirs = [p for p in matched if detect_folder_dept(p.name) == "prep"]
     comp_dirs = [p for p in matched if detect_folder_dept(p.name) == "comp"]
     if prep_dirs and comp_dirs:
-        res_prep = analyze_shot(name, prep_dirs, mode, exts, skip_system)
-        res_comp = analyze_shot(name, comp_dirs, mode, exts, skip_system)
-        if res_prep.found > 0 and res_comp.found > 0:
-            res_prep.version_text = _with_dept_suffix(res_prep.version_text, "prep")
-            res_comp.version_text = _with_dept_suffix(res_comp.version_text, "comp")
-            return [("prep", res_prep), ("comp", res_comp)]
+        if mode == MODE_PUBLISH:
+            prep_entries = _analyze_publish_group(name, prep_dirs, exts, skip_system, dept="prep")
+            comp_entries = _analyze_publish_group(name, comp_dirs, exts, skip_system, dept="comp")
+            if any(r.found > 0 for _, r in prep_entries) and any(r.found > 0 for _, r in comp_entries):
+                return prep_entries + comp_entries
+        else:
+            res_prep = analyze_shot(name, prep_dirs, mode, exts, skip_system)
+            res_comp = analyze_shot(name, comp_dirs, mode, exts, skip_system)
+            if res_prep.found > 0 and res_comp.found > 0:
+                res_prep.version_text = _with_dept_suffix(res_prep.version_text, "prep")
+                res_comp.version_text = _with_dept_suffix(res_comp.version_text, "comp")
+                return [("prep", res_prep), ("comp", res_comp)]
 
+    if mode == MODE_PUBLISH:
+        return _analyze_publish_group(name, matched, exts, skip_system, dept="")
     return [("", analyze_shot(name, matched, mode, exts, skip_system))]
 
 
@@ -828,7 +885,9 @@ def shots_from_kitsu(records: list[dict], include_episode_in_seq: bool = False) 
 # ----------------------------------------------------------------------------
 # Status / colour rules
 # ----------------------------------------------------------------------------
-def unit_style(found: int, frames) -> dict:
+def unit_style(found: int, frames, duplicate_warning: str = "") -> dict:
+    if duplicate_warning:
+        return {"color": C_RED, "bold": True}
     if found == 0:
         return {"color": C_YELLOW}                       # no files after scan
     if not frames_match(found, frames):
@@ -847,10 +906,12 @@ def row_style(shot: Shot) -> dict:
         return {"color": C_ORANGE}
     if shot.force_copy:
         return {}                                        # forced: normal colour, not a mismatch
+    if shot.scan is not None and shot.scan.duplicate_warning:
+        return {"color": C_RED, "bold": True}
     if shot.scan is not None and shot.scan.copied:
         return {"color": C_YELLOW}                       # already on the destination, skipped
     if shot.scan is not None:
-        return unit_style(shot.scan.found, shot.frames)
+        return unit_style(shot.scan.found, shot.frames, shot.scan.duplicate_warning)
     return {}
 
 
@@ -887,6 +948,9 @@ def shot_problem(shot: Shot):
     if not scan.qc_healthy and scan.qc_summary:
         path = "\n".join(str(u.path) for u in scan.units) or scan.source
         return (C_RED, f"Deep QC failed: {scan.qc_summary}", path)
+    if scan.duplicate_warning:
+        path = "\n".join(str(u.path) for u in scan.units) or scan.source
+        return (C_RED, scan.duplicate_warning, path)
     return None
 
 
@@ -4596,6 +4660,16 @@ class MainWindow(QMainWindow):
         self.log(f"{mode}: scanning {len(self.shots)} shot(s) under {copy_from} ...")
         paste_to = self._paste_to()
         dailies = self._dailies_name() if (mode == MODE_PUBLISH and self.chk_dailies.isChecked()) else ""
+        # Collapse any prior duplicate rows sharing (name, dept) before re-scanning
+        dedup_shots: list[Shot] = []
+        seen_keys: set[tuple[str, str]] = set()
+        for s in self.shots:
+            key = (s.name, s.dept)
+            if key in seen_keys and s.scan and s.scan.duplicate_warning:
+                continue
+            seen_keys.add(key)
+            dedup_shots.append(s)
+        self.shots = dedup_shots
         self.scan_worker = ScanWorker(
             [s.name for s in self.shots], copy_from,
             mode, config[2], config[3], paste_to, dailies,
@@ -4692,6 +4766,7 @@ class MainWindow(QMainWindow):
         plans, total, version_diffs = [], 0, []
         for i, shot in enumerate(self.shots):
             if (shot.scan is None or shot.state == "done" or shot.scan.found == 0
+                    or (shot.scan.duplicate_warning and not shot.force_copy)
                     or (not shot.scan.qc_healthy and not shot.force_copy)
                     or (not frames_match(shot.scan.found, shot.frames) and not shot.force_copy)
                     or (shot.scan.copied and not (overwrite_all or shot.force_copy))):
