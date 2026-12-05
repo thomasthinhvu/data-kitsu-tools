@@ -58,7 +58,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.6.4"
+APP_VERSION = "2.7"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -995,7 +995,7 @@ class ScanWorker(QThread):
 
     def __init__(self, names, copy_from: Path, mode: str, exts, skip_system: bool,
                  paste_to: Path | None = None, dailies: str = "", deep_qc: bool = False,
-                 depts: list[str] | None = None):
+                 depts: list[str] | None = None, auto_discover_newer: bool = False):
         super().__init__()
         self.names = names
         self.depts = depts or [""] * len(names)
@@ -1006,15 +1006,18 @@ class ScanWorker(QThread):
         self.paste_to = paste_to
         self.dailies = dailies
         self.deep_qc = deep_qc
+        self.auto_discover_newer = auto_discover_newer
 
     def run(self):
         try:
-            _, all_dirs = _scan_source_with_dirs(self.copy_from, self.names)
-            newer_names = find_newer_source_shots(
-                self.copy_from, self.paste_to, self.dailies, set(self.names), all_src_dirs=all_dirs
-            )
-            all_names = list(self.names) + newer_names
-            matched = _scan_source_with_dirs(self.copy_from, all_names)[0] if newer_names else _scan_source_with_dirs(self.copy_from, self.names)[0]
+            matched, all_dirs = _scan_source_with_dirs(self.copy_from, self.names)
+            newer_names: list[str] = []
+            if self.auto_discover_newer:
+                newer_names = find_newer_source_shots(
+                    self.copy_from, self.paste_to, self.dailies, set(self.names), all_src_dirs=all_dirs
+                )
+                if newer_names:
+                    matched, _ = _scan_source_with_dirs(self.copy_from, list(self.names) + newer_names)
 
             # Build structured scan entries: (orig_idx_or_None, name, dept, ScanResult, auto_added)
             out_entries = []
@@ -3560,6 +3563,7 @@ class MainWindow(QMainWindow):
         add_menu.addSeparator()
         add_menu.addAction("Add shot folder...", self.add_folder_shot)
         add_menu.addAction("Add shot by name...", self.add_named_shot)
+        add_menu.addAction("Discover Newer Shots from Disk...", self.discover_newer_shots)
         self.btn_add.setMenu(add_menu)
         self.btn_remove = QPushButton("REMOVE")
         self.btn_remove.clicked.connect(self.remove_selected)
@@ -4187,10 +4191,10 @@ class MainWindow(QMainWindow):
             "kitsu_upload_mp4": self.chk_kitsu_mp4.isChecked(),
             "kitsu_burnin_slate": self.chk_kitsu_burnin.isChecked(),
             "deep_qc": self.chk_deep_qc.isChecked(),
-            "watch_folder": self.chk_watch_folder.isChecked(),
-            "auto_publish_ipc": self.chk_auto_publish.isChecked(),
-            "mirror_enabled": self.chk_mirror.isChecked(),
-            "mirror_to": self.mirror_edit.text(),
+            "watch_folder": self._watch_folder,
+            "auto_publish_ipc": self._auto_publish_ipc,
+            "mirror_enabled": self._mirror_enabled,
+            "mirror_to": self._mirror_to,
             "kitsu_target0_enabled": self.chk_kitsu_target0.isChecked(),
             "kitsu_task_type0": self.cmb_kitsu_task0.currentText().strip(),
             "kitsu_status0": self.cmb_kitsu_status0.currentText().strip(),
@@ -4221,6 +4225,18 @@ class MainWindow(QMainWindow):
             self.chk_kitsu_publish.setChecked(bool(preset["kitsu_publish"]))
         if "kitsu_upload_mp4" in preset:
             self.chk_kitsu_mp4.setChecked(bool(preset["kitsu_upload_mp4"]))
+        if "watch_folder" in preset:
+            wf = bool(preset["watch_folder"])
+            if wf != self._watch_folder:
+                self._watch_folder = wf
+                self._on_watch_toggled(wf)
+        if "auto_publish_ipc" in preset:
+            self._auto_publish_ipc = bool(preset["auto_publish_ipc"])
+        if "mirror_enabled" in preset:
+            self._mirror_enabled = bool(preset["mirror_enabled"])
+        if "mirror_to" in preset:
+            self._mirror_to = str(preset["mirror_to"] or "")
+        self._update_status_badges()
         if "kitsu_target0_enabled" in preset:
             self.chk_kitsu_target0.setChecked(bool(preset["kitsu_target0_enabled"]))
         if preset.get("kitsu_task_type0"):
@@ -4323,6 +4339,30 @@ class MainWindow(QMainWindow):
             return
         self.shots.append(Shot(name=name, frames=frames))
         self.log(f"Added shot {name} ({frames} frames)")
+        self.refresh_tree()
+        self._update_previews()
+
+    def discover_newer_shots(self):
+        if self._busy():
+            return
+        copy_from = self._copy_from()
+        paste_to = self._paste_to()
+        if copy_from is None or not copy_from.is_dir():
+            QMessageBox.warning(self, APP_NAME, "COPY FROM folder was not found.")
+            return
+        if paste_to is None or not paste_to.is_dir():
+            QMessageBox.warning(self, APP_NAME, "PASTE TO folder was not found.")
+            return
+        mode = self._effective_mode()
+        dailies = self._dailies_name() if (mode == MODE_PUBLISH and self.chk_dailies.isChecked()) else ""
+        existing = {s.name for s in self.shots}
+        newer = find_newer_source_shots(copy_from, paste_to, dailies, existing)
+        if not newer:
+            QMessageBox.information(self, APP_NAME, "No shots with a newer version than PASTE TO were found.")
+            return
+        for name in newer:
+            self.shots.append(Shot(name=name, frames=None))
+        self.log(f"Discovered {len(newer)} shot(s) with newer version than destination: {', '.join(newer)}")
         self.refresh_tree()
         self._update_previews()
 
@@ -5109,6 +5149,7 @@ class MainWindow(QMainWindow):
             ("Dry-Run Simulation", "Action", self.on_dry_run),
             ("Studio Health & Bottleneck Radar", "Action", self.open_studio_radar),
             ("Connect / Fetch from Kitsu...", "Kitsu", self.open_kitsu_dialog),
+            ("Discover Newer Shots from Disk...", "Import", self.discover_newer_shots),
             ("Paste from Clipboard (Ctrl+V)", "Import", self.paste_from_clipboard),
             ("Open Settings (⚙)", "Action", self.open_settings_dialog),
             ("Toggle Watch Folder", "Automation", lambda: (setattr(self, "_watch_folder", not self._watch_folder), self._on_watch_toggled(self._watch_folder), self._update_status_badges())),

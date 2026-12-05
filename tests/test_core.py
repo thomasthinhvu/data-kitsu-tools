@@ -118,7 +118,27 @@ def run_tests():
     test_nuke_write_paste()
     test_kitsu_column_filter()
     test_prep_comp_split_and_newer_version()
+    test_scan_does_not_auto_add_unrelated_shots()
     print("ALL CORE TESTS PASSED")
+
+
+def test_scan_does_not_auto_add_unrelated_shots():
+    tmp = Path(tempfile.mkdtemp(prefix="dkt_no_autoadd_"))
+    src = tmp / "src"
+    dst = tmp / "dst"
+    make(src / "HHCC_SC01_010/HHCC_SC01_010_Tom_comp_v02", 3)
+    make(src / "HHCC_SC99_999/HHCC_SC99_999_Tom_comp_v03", 3)
+    make(dst / "HHCC_SC99_999_Tom_comp_v02", 3)
+
+    sw = dkt.ScanWorker(["HHCC_SC01_010"], src, dkt.MODE_PUBLISH, (".exr",), True, paste_to=dst)
+    got = []
+    sw.finished_scan.connect(lambda entries, err: got.append((entries, err)))
+    sw.run()
+    assert len(got) == 1 and got[0][1] == "", got
+    entries = got[0][0]
+    assert [e[1] for e in entries] == ["HHCC_SC01_010"], entries
+    assert all(not e[4] for e in entries), entries
+    print("scan no-auto-add test passed")
 
 
 def test_prep_comp_split_and_newer_version():

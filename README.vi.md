@@ -96,6 +96,10 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-05]
+  - **Version 2.7:**
+    - **Sửa lỗi bấm nút `KITSU...` không mở hộp thoại:** cập nhật `_save_current_project_preset()` và `_apply_project_preset()` đọc đúng các biến cấu hình mới trong Settings (`_watch_folder`, `_auto_publish_ipc`, `_mirror_enabled`, `_mirror_to`).
+    - **Sửa lỗi bấm `SCAN` tự thêm nhiều shot lạ:** `SCAN` giờ mặc định chỉ quét đúng các shot đang có trong `SHOTS LIST` (`auto_discover_newer=False`), đồng thời tách tính năng tự tìm shot có version mới hơn thành nút **`Discover Newer Shots from Disk...`** trong menu `ADD ▾` và `Ctrl+K`.
 - [26-12-04]
   - **Version 2.6.4:**
     - **Tích hợp OpenRV (`openrv_bridge.py`):** nhấp đúp vào shot hoặc chuột phải chọn **`Open in RV`** (hỗ trợ mở nhiều shot thành playlist) và **`Compare in RV (Wipe Source vs Dest)`** (`-wipe`).
