@@ -137,6 +137,72 @@ def test_bandwidth_throttler(tmp: Path):
     print(f"  [PASS] bandwidth throttler ({dt:.2f}s for 2 MB @ 10 MB/s)")
 
 
+def test_profile_manager_and_kitsu_helpers(tmp: Path):
+    import profile_manager
+    import kitsu_client
+    import data_kitsu_tools
+    from unittest import mock
+
+    pm = profile_manager.ProfileManager()
+    migrated = pm.migrate_project_presets(
+        {
+            "proj-1": {
+                "project_name": "CyberpunkVFX",
+                "copy_from": "/src/cp",
+                "paste_to": "/dst/cp",
+                "dailies": True,
+                "scan_types": ["EXR"],
+            }
+        }
+    )
+    assert migrated == 1
+    found = pm.find_by_project_id("proj-1")
+    assert found is not None and found.name == "CyberpunkVFX" and found.copy_from == "/src/cp"
+
+    p2 = pm.create("FeatureB", {"kitsu_project_id": "proj-2", "copy_from": "/src/fb", "paste_to": "/dst/fb"})
+    assert pm.active_id == p2.id
+    prof_file = tmp / "profiles.json"
+    pm.export_file(prof_file)
+    pm2 = profile_manager.ProfileManager()
+    assert pm2.import_file(prof_file) == 2
+    assert pm2.find_by_project_id("proj-2").copy_from == "/src/fb"
+
+    # Smart dept routing
+    targets = [("Prepare", "Approved"), ("Compositing", "ĐợiCheck"), ("Rendering", "ĐợiCheck")]
+    assert data_kitsu_tools.resolve_kitsu_targets_for_shot("prep", targets, True) == [("Prepare", "Approved")]
+    assert data_kitsu_tools.resolve_kitsu_targets_for_shot("comp", targets, True) == [
+        ("Compositing", "ĐợiCheck"),
+        ("Rendering", "ĐợiCheck"),
+    ]
+    assert data_kitsu_tools.resolve_kitsu_targets_for_shot("prep", targets, False) == targets
+
+    # Duplicate helper
+    s1 = data_kitsu_tools.Shot(name="SH010", frames=100, dept="comp", scan=data_kitsu_tools.ScanResult("LOCAL", [], 100, "v01", [], duplicate_warning="dup 1/2"))
+    s2 = data_kitsu_tools.Shot(name="SH010", frames=100, dept="comp", scan=data_kitsu_tools.ScanResult("LOCAL", [], 100, "v01", [], duplicate_warning="dup 2/2"))
+    s3 = data_kitsu_tools.Shot(name="SH020", frames=50, dept="comp")
+    kept, removed = data_kitsu_tools.keep_only_selected_duplicate([s1, s2, s3], 0)
+    assert removed == 1 and len(kept) == 2 and kept[0].scan.duplicate_warning == ""
+
+    # KitsuClient.get_task_comments & update_shot_task
+    client = kitsu_client.KitsuClient()
+    with mock.patch.object(client, "_request") as m_req:
+        m_req.return_value = [
+            {"id": "c1", "created_at": "2026-12-05T10:00:00", "text": "older"},
+            {"id": "c2", "created_at": "2026-12-05T12:00:00", "text": "newer"},
+        ]
+        comments = client.get_task_comments("task-1", limit=1)
+        assert len(comments) == 1 and comments[0]["id"] == "c2"
+
+    with mock.patch.object(client, "get_task_types", return_value=[{"id": "tt1", "name": "Compositing"}]), \
+         mock.patch.object(client, "get_shot_tasks", return_value=[{"id": "t1", "task_type_id": "tt1"}]), \
+         mock.patch.object(client, "get_task_statuses", return_value=[{"id": "st1", "name": "Approved", "short_name": "App"}]), \
+         mock.patch.object(client, "add_comment", return_value={"ok": True}) as m_add:
+        res = client.update_shot_task("p1", "s1", "Compositing", "Approved", comment="LGTM")
+        assert res == {"ok": True}
+        m_add.assert_called_once()
+    print("  [PASS] profile_manager, Smart Dept Match, duplicate helper, and KitsuClient comments/update")
+
+
 def run_all():
     tmp = Path(tempfile.mkdtemp(prefix="dkt_mythic_"))
     try:
@@ -147,6 +213,7 @@ def run_all():
         test_burn_in_vf()
         test_openrv_bridge(tmp)
         test_bandwidth_throttler(tmp)
+        test_profile_manager_and_kitsu_helpers(tmp)
         print("ALL MYTHIC FEATURE TESTS PASSED")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

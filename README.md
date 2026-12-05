@@ -89,6 +89,10 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-05]
+  - **Version 2.7.2:**
+    - **Project Profiles & 2-Way Kitsu Auto-Switch (`profile_manager.py`):** added the **`PROFILE:`** bar (`ComboBox`, `Save`, `+ New`, `Del`) above `1. Source & Destination`. Selecting a Kitsu project automatically switches to its linked profile (paths, Mirror, Dailies, Deep QC, Kitsu targets, threads), and selecting a profile switches all paths and Kitsu project context. Migrates legacy `_project_presets` automatically.
+    - **Deep Kitsu Integration:** added `KITSU` status column (`COL_KITSU`) + **`Sync Kitsu`** button to match local/dropped shots to Kitsu IDs, fill missing frame counts, and show task statuses; added **`Kitsu Notes & Quick Status...`** (`KitsuNotesDialog`) to read comments, change status, and reply; added **Smart Dept Match** (`prep` → `Prepare`, `comp` → `Compositing` + `Rendering`); added `get_task_comments()` & `update_shot_task()` to `kitsu_client.py`.
+    - **Simpler Check & Copy Workflows (with `SCAN` & `START` kept separate):** added **`Check Dest Files`** (`DestCheckDialog`), right-click **`Use This Path (Remove Other Dup)`** for `(dup 1/N)` shots, and optional Settings toggles for `Auto-Scan on Add/Paste/Drop`, `Quick Start (Skip Confirm)`, and `Smart Dept Match`.
   - **Version 2.7.1:** fixed `START` / `DRY RUN` copy not launching (`TypeError: 'str' object is not callable` caused by `self._mirror_to` attribute/method name collision — renamed helper method to `_mirror_path()`) and added an AST collision guard in `tests/test_core.py`.
   - **Version 2.7:**
     - **Fixed `KITSU...` button crash:** updated `_save_current_project_preset()` and `_apply_project_preset()` to use the new Settings state (`_watch_folder`, `_auto_publish_ipc`, `_mirror_enabled`, `_mirror_to`) instead of removed main-window checkboxes.

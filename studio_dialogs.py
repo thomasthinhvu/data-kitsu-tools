@@ -386,6 +386,15 @@ class SettingsDialog(QDialog):
         self.chk_auto_pub = QCheckBox("Auto-Scan & Copy when shots arrive from JKrender+ IPC")
         self.chk_auto_pub.setChecked(bool(current.get("auto_publish_ipc", False)))
 
+        self.chk_auto_scan_add = QCheckBox("Auto-Scan when adding, pasting, or dropping shots")
+        self.chk_auto_scan_add.setChecked(bool(current.get("auto_scan_on_add", False)))
+
+        self.chk_quick_start = QCheckBox("Quick Start (skip confirmation popup when START is clicked)")
+        self.chk_quick_start.setChecked(bool(current.get("quick_start", False)))
+
+        self.chk_smart_dept = QCheckBox("Smart Dept Match (prep → Prepare, comp → Compositing)")
+        self.chk_smart_dept.setChecked(bool(current.get("smart_dept_match", True)))
+
         self.e_gemini = QLineEdit(str(current.get("gemini_api_key") or ""))
         self.e_gemini.setEchoMode(QLineEdit.EchoMode.Password)
         self.e_gemini.setPlaceholderText("Optional Gemini API key for screenshot OCR")
@@ -394,6 +403,9 @@ class SettingsDialog(QDialog):
         au_form.addRow("Volume:", vol_row)
         au_form.addRow(self.chk_watch)
         au_form.addRow(self.chk_auto_pub)
+        au_form.addRow(self.chk_auto_scan_add)
+        au_form.addRow(self.chk_quick_start)
+        au_form.addRow(self.chk_smart_dept)
         au_form.addRow("Gemini OCR Key:", self.e_gemini)
         tabs.addTab(au_tab, "Audio, Automation && OCR")
 
@@ -443,6 +455,9 @@ class SettingsDialog(QDialog):
             "sound_volume": int(self.slider_vol.value()),
             "watch_folder": self.chk_watch.isChecked(),
             "auto_publish_ipc": self.chk_auto_pub.isChecked(),
+            "auto_scan_on_add": self.chk_auto_scan_add.isChecked(),
+            "quick_start": self.chk_quick_start.isChecked(),
+            "smart_dept_match": self.chk_smart_dept.isChecked(),
             "gemini_api_key": self.e_gemini.text().strip(),
         }
 
@@ -509,3 +524,203 @@ class QuickLookDialog(QDialog):
             self.accept()
             return
         super().keyPressEvent(event)
+
+
+class KitsuNotesDialog(QDialog):
+    """View Kitsu task comments and post a quick status/comment update for a shot."""
+
+    def __init__(
+        self,
+        shot_name: str,
+        project_id: str,
+        shot_id: str,
+        kitsu_client,
+        task_types: list[str],
+        statuses: list[str],
+        default_task: str = "Compositing",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle(f"Kitsu Notes — {shot_name}")
+        self.resize(620, 440)
+        self._client = kitsu_client
+        self._project_id = project_id
+        self._shot_id = shot_id
+        self._tt_by_name: dict[str, str] = {}
+        self._tasks_by_tt_id: dict[str, dict] = {}
+        self._status_by_id: dict[str, str] = {}
+        self.updated_summary: str = ""
+
+        lay = QVBoxLayout(self)
+
+        top_row = QHBoxLayout()
+        self.cmb_task = QComboBox()
+        self.cmb_task.setEditable(True)
+        for t in (task_types or ["Prepare", "Compositing", "Rendering"]):
+            self.cmb_task.addItem(t)
+        if default_task:
+            idx = self.cmb_task.findText(default_task, Qt.MatchFlag.MatchFixedString)
+            if idx >= 0:
+                self.cmb_task.setCurrentIndex(idx)
+        self.cmb_task.currentTextChanged.connect(self._load_comments)
+
+        self.cmb_status = QComboBox()
+        self.cmb_status.setEditable(True)
+        for s in (statuses or ["WIP", "ĐợiCheck", "Approved"]):
+            self.cmb_status.addItem(s)
+
+        btn_refresh = QPushButton("Refresh")
+        btn_refresh.clicked.connect(self._load_initial)
+
+        top_row.addWidget(QLabel("Task:"))
+        top_row.addWidget(self.cmb_task, 1)
+        top_row.addWidget(QLabel("Status:"))
+        top_row.addWidget(self.cmb_status, 1)
+        top_row.addWidget(btn_refresh)
+        lay.addLayout(top_row)
+
+        self.notes_view = QPlainTextEdit()
+        self.notes_view.setReadOnly(True)
+        self.notes_view.setPlaceholderText("Loading Kitsu comments...")
+        lay.addWidget(self.notes_view, 1)
+
+        self.reply_edit = QPlainTextEdit()
+        self.reply_edit.setPlaceholderText("Write a comment / note (optional if only changing status)...")
+        self.reply_edit.setFixedHeight(76)
+        lay.addWidget(self.reply_edit)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        self.btn_post = QPushButton("Update Kitsu")
+        self.btn_post.setStyleSheet("font-weight: bold;")
+        self.btn_post.clicked.connect(self._post_update)
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.reject)
+        btns.addWidget(self.btn_post)
+        btns.addWidget(btn_close)
+        lay.addLayout(btns)
+
+        self._load_initial()
+
+    def _load_initial(self):
+        try:
+            tts = self._client.get_task_types(self._project_id)
+            self._tt_by_name = {
+                str(tt.get("name") or "").strip().lower(): str(tt["id"])
+                for tt in tts
+                if tt.get("id")
+            }
+            sts = self._client.get_task_statuses(self._project_id)
+            self._status_by_id = {
+                str(st["id"]): str(st.get("short_name") or st.get("name") or "")
+                for st in sts
+                if st.get("id")
+            }
+            tasks = self._client.get_shot_tasks(self._shot_id)
+            self._tasks_by_tt_id = {
+                str(t.get("task_type_id") or ""): t for t in tasks if t.get("task_type_id")
+            }
+            self._load_comments()
+        except Exception as exc:
+            self.notes_view.setPlainText(f"Failed to load Kitsu tasks: {exc}")
+
+    def _load_comments(self):
+        tt_name = self.cmb_task.currentText().strip().lower()
+        tt_id = self._tt_by_name.get(tt_name, "")
+        task = self._tasks_by_tt_id.get(tt_id)
+        if not task:
+            self.notes_view.setPlainText(f"No '{self.cmb_task.currentText().strip()}' task found on this shot.")
+            return
+        cur_st_id = str(task.get("task_status_id") or "")
+        cur_st = self._status_by_id.get(cur_st_id, "")
+        if cur_st:
+            idx = self.cmb_status.findText(cur_st, Qt.MatchFlag.MatchFixedString)
+            if idx >= 0:
+                self.cmb_status.setCurrentIndex(idx)
+        try:
+            comments = self._client.get_task_comments(str(task["id"]), limit=15)
+        except Exception as exc:
+            self.notes_view.setPlainText(f"Failed to fetch comments: {exc}")
+            return
+        if not comments:
+            self.notes_view.setPlainText(f"Current status: {cur_st or '—'}\n\n(No comments yet)")
+            return
+        lines = [f"Current status: {cur_st or '—'}", "-" * 50]
+        for c in comments:
+            ts = str(c.get("created_at") or "")[:16].replace("T", " ")
+            person = c.get("person") or {}
+            author = (
+                f"{person.get('first_name', '')} {person.get('last_name', '')}".strip()
+                or person.get("full_name")
+                or "User"
+            )
+            st_obj = c.get("task_status") or {}
+            st_lbl = st_obj.get("short_name") or st_obj.get("name") or ""
+            text = str(c.get("text") or "").strip()
+            header = f"[{ts}] {author}" + (f" -> {st_lbl}" if st_lbl else "")
+            lines.append(header)
+            if text:
+                lines.append(f"  {text}")
+            lines.append("")
+        self.notes_view.setPlainText("\n".join(lines))
+
+    def _post_update(self):
+        task_col = self.cmb_task.currentText().strip()
+        status_name = self.cmb_status.currentText().strip()
+        text = self.reply_edit.toPlainText().strip()
+        if not task_col or not status_name:
+            QMessageBox.warning(self, "Kitsu Notes", "Task Column and Status are required.")
+            return
+        try:
+            self._client.update_shot_task(
+                project_id=self._project_id,
+                shot_id=self._shot_id,
+                task_type_name=task_col,
+                status_name=status_name,
+                comment=text,
+            )
+            self.updated_summary = f"{task_col}:{status_name}"
+            self.reply_edit.clear()
+            self._load_initial()
+            QMessageBox.information(self, "Kitsu Notes", f"Updated {task_col} -> {status_name}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Kitsu Update Failed", str(exc))
+
+
+class DestCheckDialog(QDialog):
+    """Compare source files vs destination files for one or more shots."""
+
+    def __init__(self, rows: list[dict], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Destination File Check")
+        self.resize(880, 380)
+        lay = QVBoxLayout(self)
+
+        table = QTableWidget(len(rows), 6)
+        table.setHorizontalHeaderLabels(
+            ["Shot", "Source Files", "Dest Files", "Size Match", "QC Health", "Destination Path"]
+        )
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        table.horizontalHeader().setStretchLastSection(True)
+        table.setColumnWidth(0, 160)
+        table.setColumnWidth(1, 90)
+        table.setColumnWidth(2, 90)
+        table.setColumnWidth(3, 120)
+        table.setColumnWidth(4, 150)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+
+        for r, item in enumerate(rows):
+            table.setItem(r, 0, QTableWidgetItem(str(item.get("shot", ""))))
+            table.setItem(r, 1, QTableWidgetItem(str(item.get("src_count", 0))))
+            table.setItem(r, 2, QTableWidgetItem(str(item.get("dst_count", 0))))
+            sz_item = QTableWidgetItem(str(item.get("size_note", "")))
+            if not item.get("ok", False):
+                sz_item.setForeground(Qt.GlobalColor.yellow)
+            table.setItem(r, 3, sz_item)
+            table.setItem(r, 4, QTableWidgetItem(str(item.get("qc", "OK"))))
+            table.setItem(r, 5, QTableWidgetItem(str(item.get("dest", ""))))
+
+        lay.addWidget(table, 1)
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        lay.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)

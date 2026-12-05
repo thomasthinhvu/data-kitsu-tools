@@ -43,6 +43,7 @@ from PySide6.QtWidgets import QTabWidget, QTextBrowser
 import copy_engine
 import kitsu_client
 import openrv_bridge
+import profile_manager
 import qc_inspector
 import retro_sfx
 import shot_import
@@ -58,7 +59,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.7.1"
+APP_VERSION = "2.7.2"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -106,9 +107,9 @@ C_BLUE = "#3aa0ff"
 C_GREY = "#8a8f98"
 C_ORANGE = "#ff9f43"
 
-COLUMNS = 6
+COLUMNS = 7
 # SHOTS LIST columns
-COL_NO, COL_SEQ, COL_NAME, COL_VERSION, COL_FRAMES, COL_STATUS = range(6)
+COL_NO, COL_SEQ, COL_NAME, COL_VERSION, COL_FRAMES, COL_KITSU, COL_STATUS = range(7)
 ROLE_INDEX = int(Qt.ItemDataRole.UserRole) + 1   # shot index stored on top rows
 ROLE_PATH = int(Qt.ItemDataRole.UserRole) + 2    # folder path stored on variant rows
 
@@ -163,6 +164,7 @@ class Shot:
     seq: str = ""                   # Sequence column of the CSV (shown in the SEQ column)
     kitsu_id: str = ""              # Kitsu shot ID when imported from Kitsu
     dept: str = ""                  # "" | "prep" | "comp" when split by department
+    kitsu_summary: str = ""         # Short Kitsu task status summary (e.g. Comp:ĐợiCheck)
 
 
 def frames_text(frames) -> str:
@@ -2862,6 +2864,86 @@ class KitsuDialog(QDialog):
         self.accept()
 
 
+def resolve_kitsu_targets_for_shot(
+    shot_dept: str,
+    targets: list[tuple[str, str]],
+    smart_dept: bool = True,
+) -> list[tuple[str, str]]:
+    """Filter/route Kitsu targets based on shot.dept ('prep' / 'comp') when smart_dept is enabled."""
+    if not smart_dept or not targets:
+        return list(targets)
+    dept = (shot_dept or "").strip().lower()
+    if dept == "prep":
+        prep_targets = [t for t in targets if "prep" in t[0].lower()]
+        return prep_targets if prep_targets else list(targets)
+    if dept == "comp":
+        non_prep = [t for t in targets if "prep" not in t[0].lower()]
+        return non_prep if non_prep else list(targets)
+    return list(targets)
+
+
+def keep_only_selected_duplicate(shots: list[Shot], keep_index: int) -> tuple[list[Shot], int]:
+    """Remove sibling duplicate Shot rows matching shots[keep_index] and clear duplicate_warning."""
+    if not (0 <= keep_index < len(shots)):
+        return shots, 0
+    chosen = shots[keep_index]
+    key = (chosen.name.strip().lower(), chosen.dept.strip().lower())
+    kept: list[Shot] = []
+    removed = 0
+    for idx, s in enumerate(shots):
+        s_key = (s.name.strip().lower(), s.dept.strip().lower())
+        if idx != keep_index and s_key == key:
+            removed += 1
+            continue
+        if idx == keep_index and s.scan is not None:
+            s.scan.duplicate_warning = ""
+        kept.append(s)
+    return kept, removed
+
+
+class KitsuSyncWorker(QThread):
+    """Fetch Kitsu project shots, task types, statuses, and per-shot task summaries."""
+
+    finished_sync = Signal(list, list, list, dict)  # kshots, task_types, statuses, shot_summaries
+    failed = Signal(str)
+
+    def __init__(self, client: kitsu_client.KitsuClient, project_id: str, shot_names: list[str]):
+        super().__init__()
+        self.client = client
+        self.project_id = project_id
+        self.shot_names = set(n.strip().lower() for n in shot_names if n.strip())
+
+    def run(self):
+        try:
+            kshots = self.client.get_shots(self.project_id)
+            task_types = self.client.get_task_types(self.project_id)
+            statuses = self.client.get_task_statuses(self.project_id)
+            tt_by_id = {
+                str(tt["id"]): str(tt.get("short_name") or tt.get("name") or "")[:6]
+                for tt in task_types
+                if tt.get("id")
+            }
+            st_by_id = {
+                str(st["id"]): str(st.get("short_name") or st.get("name") or "")
+                for st in statuses
+                if st.get("id")
+            }
+            tasks = self.client.get_project_tasks(self.project_id)
+            by_entity: dict[str, list[str]] = {}
+            for t in tasks:
+                eid = str(t.get("entity_id") or "")
+                if not eid:
+                    continue
+                tt_lbl = tt_by_id.get(str(t.get("task_type_id") or ""), "")
+                st_lbl = st_by_id.get(str(t.get("task_status_id") or ""), "")
+                if tt_lbl and st_lbl:
+                    by_entity.setdefault(eid, []).append(f"{tt_lbl}:{st_lbl}")
+            summaries = {eid: " | ".join(parts[:3]) for eid, parts in by_entity.items()}
+            self.finished_sync.emit(kshots, task_types, statuses, summaries)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class KitsuPublishWorker(QThread):
     """Update a shot's Kitsu task status + post path, frame-1 JPG & optional MP4 preview."""
 
@@ -3161,7 +3243,9 @@ class MainWindow(QMainWindow):
         self._kitsu_config: dict = {}
         self._kitsu_project_id: str = ""
         self._kitsu_pub_workers: list = []
+        self._sync_worker = None
         self._project_presets: dict[str, dict] = {}
+        self._profile_mgr = profile_manager.ProfileManager()
         self._gemini_api_key: str = ""
         self._openrv_exe: str = ""
         self._rv_fps: float = 24.0
@@ -3175,6 +3259,9 @@ class MainWindow(QMainWindow):
         self._sound_volume: int = 70
         self._watch_folder: bool = False
         self._auto_publish_ipc: bool = False
+        self._auto_scan_on_add: bool = False
+        self._quick_start: bool = False
+        self._smart_dept_match: bool = True
         self._tree_filter: str = "all"
         self._sfx = retro_sfx.RetroSfx(self)
         self._build_ui()
@@ -3184,9 +3271,11 @@ class MainWindow(QMainWindow):
         if self.restore_session():
             self.log(f"Previous session restored: {len(self.shots)} shot(s)")
         else:
-            self._apply_kitsu_docker_sso()
+            if self._apply_kitsu_docker_sso() and self._kitsu_project_id:
+                self._auto_switch_profile_for_project(self._kitsu_project_id, "")
             self._update_kitsu_badge()
             self.log(f"{APP_NAME} {APP_VERSION} ready. Drop a CSV file to start.")
+        self._refresh_profile_combo()
         self._autosave = QTimer(self)
         self._autosave.timeout.connect(self.save_session)
         self._autosave.start(20000)         # save every 20 seconds
@@ -3213,11 +3302,34 @@ class MainWindow(QMainWindow):
         self.h_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.v_splitter.addWidget(self.h_splitter)
 
-        # Left column: paths, mode boxes and action buttons
+        # Left column: profile bar, paths, mode boxes and action buttons
         left_widget = QWidget()
         left = QVBoxLayout(left_widget)
         left.setContentsMargins(0, 0, 4, 0)
         self.h_splitter.addWidget(left_widget)
+
+        prof_bar = QHBoxLayout()
+        prof_bar.setSpacing(5)
+        lbl_prof = QLabel("PROFILE:")
+        lbl_prof.setStyleSheet("font-weight: bold; font-size: 11px; color: #b8bec8;")
+        self.cmb_profile = QComboBox()
+        self.cmb_profile.setToolTip("Select a saved Project Profile to auto-switch paths & settings")
+        self.cmb_profile.currentIndexChanged.connect(self._on_profile_selected)
+        self.btn_prof_save = QPushButton("Save")
+        self.btn_prof_save.setToolTip("Save current paths & settings into the selected profile")
+        self.btn_prof_save.clicked.connect(self._save_active_profile)
+        self.btn_prof_new = QPushButton("+ New")
+        self.btn_prof_new.setToolTip("Create a new profile from current paths & settings")
+        self.btn_prof_new.clicked.connect(self._create_new_profile)
+        self.btn_prof_del = QPushButton("Del")
+        self.btn_prof_del.setToolTip("Delete the selected profile")
+        self.btn_prof_del.clicked.connect(self._delete_active_profile)
+        prof_bar.addWidget(lbl_prof)
+        prof_bar.addWidget(self.cmb_profile, 1)
+        prof_bar.addWidget(self.btn_prof_save)
+        prof_bar.addWidget(self.btn_prof_new)
+        prof_bar.addWidget(self.btn_prof_del)
+        left.addLayout(prof_bar)
 
         paths_box = QGroupBox("1. Source && Destination")
         grid = QGridLayout(paths_box)
@@ -3483,6 +3595,10 @@ class MainWindow(QMainWindow):
         self.btn_kitsu.setMinimumHeight(28)
         self.btn_kitsu.setToolTip("Connect to a Kitsu server and fetch shots directly")
         self.btn_kitsu.clicked.connect(self.open_kitsu_dialog)
+        self.btn_sync_kitsu = QPushButton("Sync Kitsu")
+        self.btn_sync_kitsu.setMinimumHeight(28)
+        self.btn_sync_kitsu.setToolTip("Match local/dropped shots to Kitsu IDs, fill frames & task statuses")
+        self.btn_sync_kitsu.clicked.connect(self.sync_kitsu_shots)
         self.btn_radar = QPushButton("RADAR")
         self.btn_radar.setMinimumHeight(28)
         self.btn_radar.setToolTip("Studio Health & Bottleneck Radar")
@@ -3495,6 +3611,7 @@ class MainWindow(QMainWindow):
         title_row.addWidget(self.kitsu_status_lbl)
         title_row.addSpacing(8)
         title_row.addWidget(self.btn_kitsu)
+        title_row.addWidget(self.btn_sync_kitsu)
         title_row.addWidget(self.btn_radar)
         title_row.addWidget(self.btn_palette)
         right.addLayout(title_row)
@@ -3524,7 +3641,7 @@ class MainWindow(QMainWindow):
         right.addLayout(filter_bar)
 
         self.tree = ShotTree()
-        self.tree.setHeaderLabels(["NO", "SEQ", "NAME", "VERSION", "FRAMES", "STATUS"])
+        self.tree.setHeaderLabels(["NO", "SEQ", "NAME", "VERSION", "FRAMES", "KITSU", "STATUS"])
         self.tree.setRootIsDecorated(True)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tree.setUniformRowHeights(True)
@@ -3537,11 +3654,12 @@ class MainWindow(QMainWindow):
         header = self.tree.header()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
-        self.tree.setColumnWidth(COL_NO, 55)
-        self.tree.setColumnWidth(COL_SEQ, 110)
-        self.tree.setColumnWidth(COL_NAME, 320)
-        self.tree.setColumnWidth(COL_VERSION, 140)
-        self.tree.setColumnWidth(COL_FRAMES, 75)
+        self.tree.setColumnWidth(COL_NO, 50)
+        self.tree.setColumnWidth(COL_SEQ, 100)
+        self.tree.setColumnWidth(COL_NAME, 300)
+        self.tree.setColumnWidth(COL_VERSION, 130)
+        self.tree.setColumnWidth(COL_FRAMES, 70)
+        self.tree.setColumnWidth(COL_KITSU, 125)
         self.tree.setColumnWidth(COL_STATUS, 140)
         right.addWidget(self.tree, 1)
 
@@ -3724,6 +3842,9 @@ class MainWindow(QMainWindow):
             "sound_volume": self._sound_volume,
             "watch_folder": self._watch_folder,
             "auto_publish_ipc": self._auto_publish_ipc,
+            "auto_scan_on_add": self._auto_scan_on_add,
+            "quick_start": self._quick_start,
+            "smart_dept_match": self._smart_dept_match,
             "gemini_api_key": self._gemini_api_key,
         }
         dlg = studio_dialogs.SettingsDialog(current, parent=self)
@@ -3741,6 +3862,9 @@ class MainWindow(QMainWindow):
         self._sound_mode = res["sound_mode"]
         self._sound_volume = res["sound_volume"]
         self._auto_publish_ipc = res["auto_publish_ipc"]
+        self._auto_scan_on_add = bool(res.get("auto_scan_on_add", False))
+        self._quick_start = bool(res.get("quick_start", False))
+        self._smart_dept_match = bool(res.get("smart_dept_match", True))
         self._gemini_api_key = res["gemini_api_key"]
         self._sync_sound_mode()
         if res["watch_folder"] != self._watch_folder:
@@ -3972,6 +4096,13 @@ class MainWindow(QMainWindow):
         self.log(f"Loaded {added} shot(s) from {source_desc}")
         self.refresh_tree()
         self._update_previews()
+        if (
+            added > 0
+            and self._auto_scan_on_add
+            and not self._busy()
+            and self._copy_from() is not None
+        ):
+            QTimer.singleShot(50, lambda: self.start_scan(self._effective_mode()))
 
     def load_csv_path(self, path: Path, replace: bool):
         self.load_import_path(path, replace=replace)
@@ -4260,6 +4391,184 @@ class MainWindow(QMainWindow):
         if project_name:
             self.log(f"Applied saved preset for Kitsu project: {project_name}")
 
+    # ---------- Project Profiles (2-way Kitsu auto-switch) ----------
+    def _refresh_profile_combo(self):
+        if not hasattr(self, "cmb_profile"):
+            return
+        self.cmb_profile.blockSignals(True)
+        self.cmb_profile.clear()
+        self.cmb_profile.addItem("(No Profile)", "")
+        for p in self._profile_mgr.list_profiles():
+            label = p.name
+            if p.kitsu_project_name and p.kitsu_project_name.lower() != p.name.lower():
+                label = f"{p.name} ({p.kitsu_project_name})"
+            self.cmb_profile.addItem(label, p.id)
+        idx = self.cmb_profile.findData(self._profile_mgr.active_id)
+        self.cmb_profile.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cmb_profile.blockSignals(False)
+
+    def _snapshot_profile_state(self, name: str = "", kitsu_project_name: str = "") -> dict:
+        selected_types = [k for k, cb in self.scan_checks.items() if cb.isChecked()]
+        return {
+            "name": name,
+            "kitsu_project_id": self._kitsu_project_id or str(self._kitsu_config.get("project_id") or ""),
+            "kitsu_project_name": kitsu_project_name or str(self._kitsu_config.get("project_name") or ""),
+            "copy_from": self.copy_edit.text(),
+            "paste_to": self.paste_edit.text(),
+            "mirror_enabled": self._mirror_enabled,
+            "mirror_to": self._mirror_to,
+            "consistent_path": self.chk_consistent_path.isChecked(),
+            "dailies": self.chk_dailies.isChecked(),
+            "deep_qc": self.chk_deep_qc.isChecked(),
+            "scan_types": selected_types,
+            "kitsu_targets": [
+                {
+                    "enabled": self.chk_kitsu_target0.isChecked(),
+                    "task": self.cmb_kitsu_task0.currentText().strip(),
+                    "status": self.cmb_kitsu_status0.currentText().strip(),
+                },
+                {
+                    "enabled": self.chk_kitsu_target1.isChecked(),
+                    "task": self.cmb_kitsu_task.currentText().strip(),
+                    "status": self.cmb_kitsu_status.currentText().strip(),
+                },
+                {
+                    "enabled": self.chk_kitsu_target2.isChecked(),
+                    "task": self.cmb_kitsu_task2.currentText().strip(),
+                    "status": self.cmb_kitsu_status2.currentText().strip(),
+                },
+            ],
+            "upload_mp4": self.chk_kitsu_mp4.isChecked(),
+            "burnin_slate": self.chk_kitsu_burnin.isChecked(),
+            "overwrite": "always" if self.chk_overwrite.isChecked() else "if_newer",
+            "verify": self.chk_verify.isChecked(),
+            "hash_kind": self.cmb_hash.currentText(),
+            "auto_threads": self.chk_auto_threads.isChecked(),
+            "threads": self.spin_threads.value(),
+            "bandwidth_mb_s": int(self._bandwidth_mb_s),
+        }
+
+    def _apply_profile(self, prof: profile_manager.ProjectProfile):
+        self._profile_mgr.active_id = prof.id
+        self.copy_edit.setText(prof.copy_from)
+        self.paste_edit.setText(prof.paste_to)
+        self._mirror_enabled = bool(prof.mirror_enabled)
+        self._mirror_to = str(prof.mirror_to or "")
+        self.chk_consistent_path.setChecked(bool(prof.consistent_path))
+        self.chk_dailies.setChecked(bool(prof.dailies))
+        self.chk_deep_qc.setChecked(bool(prof.deep_qc))
+        if prof.scan_types:
+            allowed = {str(t).upper() for t in prof.scan_types}
+            for key, cb in self.scan_checks.items():
+                cb.setChecked(key.upper() in allowed)
+        if isinstance(prof.kitsu_targets, list) and len(prof.kitsu_targets) >= 3:
+            rows = prof.kitsu_targets
+            self.chk_kitsu_target0.setChecked(bool(rows[0].get("enabled", False)))
+            if rows[0].get("task"):
+                self.cmb_kitsu_task0.setEditText(str(rows[0]["task"]))
+            if rows[0].get("status"):
+                self.cmb_kitsu_status0.setEditText(str(rows[0]["status"]))
+            self.chk_kitsu_target1.setChecked(bool(rows[1].get("enabled", True)))
+            if rows[1].get("task"):
+                self.cmb_kitsu_task.setEditText(str(rows[1]["task"]))
+            if rows[1].get("status"):
+                self.cmb_kitsu_status.setEditText(str(rows[1]["status"]))
+            self.chk_kitsu_target2.setChecked(bool(rows[2].get("enabled", True)))
+            if rows[2].get("task"):
+                self.cmb_kitsu_task2.setEditText(str(rows[2]["task"]))
+            if rows[2].get("status"):
+                self.cmb_kitsu_status2.setEditText(str(rows[2]["status"]))
+        self.chk_kitsu_mp4.setChecked(bool(prof.upload_mp4))
+        self.chk_kitsu_burnin.setChecked(bool(prof.burnin_slate))
+        if prof.overwrite == "always":
+            self.chk_overwrite.setChecked(True)
+        else:
+            self.chk_skip.setChecked(True)
+        self.chk_verify.setChecked(bool(prof.verify))
+        idx_hash = self.cmb_hash.findText(str(prof.hash_kind or ""))
+        if idx_hash >= 0:
+            self.cmb_hash.setCurrentIndex(idx_hash)
+        self.chk_auto_threads.setChecked(bool(prof.auto_threads))
+        self.spin_threads.setValue(max(1, min(16, int(prof.threads or MAX_WORKERS))))
+        self._bandwidth_mb_s = float(prof.bandwidth_mb_s or 0.0)
+        if prof.kitsu_project_id:
+            self._kitsu_project_id = prof.kitsu_project_id
+            self._kitsu_config["project_id"] = prof.kitsu_project_id
+            if prof.kitsu_project_name:
+                self._kitsu_config["project_name"] = prof.kitsu_project_name
+        self._refresh_profile_combo()
+        self._update_status_badges()
+        self._update_previews()
+        self._update_controls()
+        self._update_kitsu_badge()
+
+    def _auto_switch_profile_for_project(self, project_id: str, project_name: str = "") -> bool:
+        prof = self._profile_mgr.find_by_project_id(project_id)
+        if prof is not None:
+            self._apply_profile(prof)
+            self.log(f"Auto-switched profile: {prof.name}", C_BLUE)
+            return True
+        if project_id:
+            self._apply_project_preset(project_id, project_name)
+        return False
+
+    def _on_profile_selected(self, _index: int):
+        if not hasattr(self, "cmb_profile"):
+            return
+        pid = str(self.cmb_profile.currentData() or "")
+        if not pid:
+            self._profile_mgr.active_id = ""
+            return
+        prof = self._profile_mgr.get(pid)
+        if prof is not None:
+            self._apply_profile(prof)
+            self.log(f"Switched profile: {prof.name}", C_BLUE)
+            self.save_session()
+
+    def _save_active_profile(self):
+        pid = self._profile_mgr.active_id
+        if not pid:
+            self._create_new_profile()
+            return
+        prof = self._profile_mgr.get(pid)
+        if not prof:
+            self._create_new_profile()
+            return
+        snap = self._snapshot_profile_state(
+            name=prof.name,
+            kitsu_project_name=prof.kitsu_project_name or str(self._kitsu_config.get("project_name") or ""),
+        )
+        self._profile_mgr.update(pid, snap)
+        self._refresh_profile_combo()
+        self.save_session()
+        self.log(f"Saved profile: {prof.name}", C_BLUE)
+
+    def _create_new_profile(self):
+        default_name = str(self._kitsu_config.get("project_name") or "").strip() or "New Profile"
+        name, ok = QInputDialog.getText(self, "New Profile", "Profile name:", text=default_name)
+        if not ok or not name.strip():
+            return
+        snap = self._snapshot_profile_state(name=name.strip(), kitsu_project_name=default_name)
+        prof = self._profile_mgr.create(name.strip(), snap)
+        self._refresh_profile_combo()
+        self.save_session()
+        self.log(f"Created profile: {prof.name}", C_BLUE)
+
+    def _delete_active_profile(self):
+        pid = self._profile_mgr.active_id
+        if not pid:
+            return
+        prof = self._profile_mgr.get(pid)
+        if not prof:
+            return
+        ans = QMessageBox.question(self, APP_NAME, f"Delete profile '{prof.name}'?")
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        self._profile_mgr.delete(pid)
+        self._refresh_profile_combo()
+        self.save_session()
+        self.log(f"Deleted profile: {prof.name}")
+
     def open_kitsu_dialog(self):
         if self._busy():
             self.log("Wait for the current scan or copy to finish before fetching from Kitsu.")
@@ -4269,6 +4578,10 @@ class MainWindow(QMainWindow):
         dlg.import_requested.connect(self._on_kitsu_import)
         dlg.exec()
         self._kitsu_config = dlg.export_config()
+        chosen_pid = str(self._kitsu_config.get("project_id") or "")
+        if chosen_pid and chosen_pid != self._kitsu_project_id:
+            self._kitsu_project_id = chosen_pid
+            self._auto_switch_profile_for_project(chosen_pid, str(self._kitsu_config.get("project_name") or ""))
         if dlg.project_task_types or dlg.project_task_statuses:
             self._populate_kitsu_publish_targets(dlg.project_task_types, dlg.project_task_statuses)
         self._update_kitsu_badge()
@@ -4278,7 +4591,7 @@ class MainWindow(QMainWindow):
         self._save_current_project_preset()
         if project_id:
             self._kitsu_project_id = project_id
-            self._apply_project_preset(project_id, project_name)
+            self._auto_switch_profile_for_project(project_id, project_name)
         new_shots = shots_from_kitsu(records)
         self._apply_loaded_shots(new_shots, replace=replace, source_desc=f"Kitsu ({project_name})")
 
@@ -4623,6 +4936,15 @@ class MainWindow(QMainWindow):
                     act_use.triggered.connect(
                         lambda _=False, i=index, p=spath: self.use_suggested_folder(i, p)
                     )
+            act_kitsu_notes = menu.addAction("Kitsu Notes & Quick Status...")
+            act_kitsu_notes.setEnabled(can_kitsu and bool(shot.kitsu_id))
+            act_kitsu_notes.setToolTip(
+                "View Kitsu comments, change status, and reply"
+                if (can_kitsu and shot.kitsu_id)
+                else "Connect to Kitsu and Sync Kitsu ID first"
+            )
+            act_kitsu_notes.triggered.connect(lambda _=False, i=index: self.open_kitsu_notes_dialog(i))
+
             act_kitsu_now = menu.addAction(
                 f"Update Kitsu Now ({len(selected_indices)})" if len(selected_indices) > 1 else "Update Kitsu Now"
             )
@@ -4647,6 +4969,15 @@ class MainWindow(QMainWindow):
             act_force.setToolTip("Copy even if the frame count differs; existing files are overwritten")
             act_force.triggered.connect(
                 lambda checked=False, i=index: self.set_force_copy(i, checked))
+            if shot.scan and shot.scan.duplicate_warning:
+                act_keep_dup = menu.addAction("Use This Path (Remove Other Dup)")
+                act_keep_dup.setEnabled(not self._busy())
+                act_keep_dup.triggered.connect(lambda _=False, i=index: self.use_this_duplicate_path(i))
+        act_chk_dest = menu.addAction("Check Dest Files")
+        act_chk_dest.setEnabled(bool(selected_indices))
+        act_chk_dest.triggered.connect(
+            lambda _=False, idxs=list(selected_indices): self.check_dest_files(idxs)
+        )
         menu.addSeparator()
         act_remove = menu.addAction("Remove")
         act_remove.setEnabled(not self._busy())
@@ -4824,6 +5155,7 @@ class MainWindow(QMainWindow):
         item.setText(COL_NAME, shot.name)
         item.setText(COL_VERSION, shot.scan.version_text if shot.scan else "")
         item.setText(COL_FRAMES, frames_text(shot.frames))
+        item.setText(COL_KITSU, shot.kitsu_summary)
         item.setText(COL_STATUS, status_text(shot))
         src_path, dst_path = self._shot_source_and_dest(shot)
         tip_lines = [
@@ -5060,7 +5392,7 @@ class MainWindow(QMainWindow):
         self.log(f"Pre-check: {summary}")
         for warning in warnings:
             self.log(f"Pre-check warning: {warning}", C_YELLOW)
-        if not skip_confirm:
+        if not (skip_confirm or self._quick_start):
             extra = "\n\n" + summary + ("\n" + "\n".join(warnings) if warnings else "")
             answer = QMessageBox.question(
                 self, APP_NAME,
@@ -5424,6 +5756,7 @@ class MainWindow(QMainWindow):
             s2 = self.cmb_kitsu_status2.currentText().strip()
             if t2 and s2:
                 targets.append((t2, s2))
+        targets = resolve_kitsu_targets_for_shot(shot.dept, targets, self._smart_dept_match)
         if not targets:
             self.log(f"Kitsu skip ({shot.name}): no target status row enabled.", C_ORANGE)
             return
@@ -5451,6 +5784,128 @@ class MainWindow(QMainWindow):
         )
         self._kitsu_pub_workers.append(worker)
         worker.start()
+
+    def sync_kitsu_shots(self):
+        if not self._kitsu_client.access_token:
+            QMessageBox.information(self, APP_NAME, "Connect to Kitsu first (click KITSU...).")
+            return
+        project_id = self._kitsu_project_id or str(self._kitsu_config.get("project_id") or "")
+        if not project_id:
+            QMessageBox.information(self, APP_NAME, "Select a Kitsu project first.")
+            return
+        if not self.shots:
+            QMessageBox.information(self, APP_NAME, "Add shots to SHOTS LIST first.")
+            return
+        if self._sync_worker is not None and self._sync_worker.isRunning():
+            return
+        self.btn_sync_kitsu.setEnabled(False)
+        self.log("Syncing shots with Kitsu...")
+        worker = KitsuSyncWorker(self._kitsu_client, project_id, [s.name for s in self.shots])
+        worker.finished_sync.connect(self._on_kitsu_sync_done)
+        worker.failed.connect(self._on_kitsu_sync_failed)
+        self._sync_worker = worker
+        worker.start()
+
+    def _on_kitsu_sync_done(self, kshots: list, task_types: list, statuses: list, summaries: dict):
+        self.btn_sync_kitsu.setEnabled(True)
+        if task_types or statuses:
+            self._populate_kitsu_publish_targets(task_types, statuses)
+        by_name = {
+            str(ks.get("name") or "").strip().lower(): ks
+            for ks in kshots
+            if isinstance(ks, dict) and ks.get("name")
+        }
+        matched = 0
+        for s in self.shots:
+            ks = by_name.get(s.name.strip().lower())
+            if not ks:
+                continue
+            matched += 1
+            if not s.kitsu_id and ks.get("id"):
+                s.kitsu_id = str(ks["id"])
+            if s.frames is None and ks.get("nb_frames") is not None:
+                try:
+                    s.frames = int(ks["nb_frames"])
+                except (TypeError, ValueError):
+                    pass
+            if not s.seq and ks.get("sequence_name"):
+                s.seq = str(ks["sequence_name"])
+            if s.kitsu_id and s.kitsu_id in summaries:
+                s.kitsu_summary = summaries[s.kitsu_id]
+        self.refresh_tree()
+        self.save_session()
+        self.log(f"Kitsu sync complete: matched {matched}/{len(self.shots)} shot(s).", C_BLUE)
+
+    def _on_kitsu_sync_failed(self, err: str):
+        self.btn_sync_kitsu.setEnabled(True)
+        self.log(f"Kitsu sync failed: {err}", C_ORANGE)
+
+    def open_kitsu_notes_dialog(self, index: int):
+        if not (0 <= index < len(self.shots)):
+            return
+        shot = self.shots[index]
+        project_id = self._kitsu_project_id or str(self._kitsu_config.get("project_id") or "")
+        if not (self._kitsu_client.access_token and project_id and shot.kitsu_id):
+            QMessageBox.information(self, APP_NAME, "Connect to Kitsu and Sync Kitsu ID for this shot first.")
+            return
+        task_types = [self.cmb_kitsu_task0.itemText(i) for i in range(self.cmb_kitsu_task0.count())]
+        statuses = [self.cmb_kitsu_status.itemText(i) for i in range(self.cmb_kitsu_status.count())]
+        default_task = "Prepare" if shot.dept == "prep" else self.cmb_kitsu_task.currentText().strip() or "Compositing"
+        dlg = studio_dialogs.KitsuNotesDialog(
+            shot_name=shot.name,
+            project_id=project_id,
+            shot_id=shot.kitsu_id,
+            kitsu_client=self._kitsu_client,
+            task_types=task_types,
+            statuses=statuses,
+            default_task=default_task,
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.updated_summary:
+            shot.kitsu_summary = dlg.updated_summary
+            self._refresh_row(index)
+            self.save_session()
+
+    def use_this_duplicate_path(self, index: int):
+        self.shots, removed = keep_only_selected_duplicate(self.shots, index)
+        self.refresh_tree()
+        self.save_session()
+        self.log(f"Kept selected duplicate path and removed {removed} sibling row(s).", C_BLUE)
+
+    def check_dest_files(self, indices: list[int]):
+        rows = []
+        for idx in indices:
+            if not (0 <= idx < len(self.shots)):
+                continue
+            shot = self.shots[idx]
+            src_path, dst_path = self._shot_source_and_dest(shot)
+            src_files = []
+            if shot.scan and shot.scan.units:
+                for u in shot.scan.units:
+                    src_files.extend(u.copy_files)
+            elif src_path and src_path.is_dir():
+                src_files = [f for f in direct_files(src_path, (), True)]
+            dst_files = []
+            if dst_path and dst_path.is_dir():
+                dst_files = [f for f in dst_path.rglob("*") if f.is_file()]
+            src_bytes = sum(f.stat().st_size for f in src_files if f.exists())
+            dst_bytes = sum(f.stat().st_size for f in dst_files if f.exists())
+            ok = bool(src_files) and len(dst_files) >= len(src_files) and dst_bytes >= src_bytes
+            size_note = f"{format_bytes(src_bytes)} / {format_bytes(dst_bytes)}"
+            qc_res = qc_inspector.inspect_sequence_qc(dst_files[:50]) if dst_files else {"summary": "Missing at dest"}
+            rows.append(
+                {
+                    "shot": shot.name,
+                    "src_count": len(src_files),
+                    "dst_count": len(dst_files),
+                    "size_note": size_note,
+                    "qc": qc_res.get("summary", "OK"),
+                    "dest": str(dst_path) if dst_path else "(PASTE TO not set)",
+                    "ok": ok,
+                }
+            )
+        studio_dialogs.DestCheckDialog(rows, parent=self).exec()
 
     def _on_worker_finished(self):
         stopped = self.worker.stop_event.is_set() if self.worker else False
@@ -5496,6 +5951,9 @@ class MainWindow(QMainWindow):
             "strict_fsync": self._strict_fsync,
             "watch_folder": self._watch_folder,
             "auto_publish_ipc": self._auto_publish_ipc,
+            "auto_scan_on_add": self._auto_scan_on_add,
+            "quick_start": self._quick_start,
+            "smart_dept_match": self._smart_dept_match,
             "mirror_enabled": self._mirror_enabled,
             "mirror_to": self._mirror_to,
             "kitsu_target0_enabled": self.chk_kitsu_target0.isChecked(),
@@ -5521,11 +5979,13 @@ class MainWindow(QMainWindow):
             "kitsu": self._kitsu_config,
             "kitsu_project_id": self._kitsu_project_id,
             "project_presets": self._project_presets,
+            "profiles": self._profile_mgr.export_state(),
             "gemini_api_key": self._gemini_api_key,
             "shots": [
                 {"name": s.name, "frames": s.frames, "seq": s.seq, "state": s.state,
                  "done": s.done, "force_overwrite": s.force_overwrite,
-                 "force_copy": s.force_copy, "kitsu_id": s.kitsu_id, "dept": s.dept}
+                 "force_copy": s.force_copy, "kitsu_id": s.kitsu_id, "dept": s.dept,
+                 "kitsu_summary": s.kitsu_summary}
                 for s in self.shots
             ],
             "log": self.log_view.toPlainText(),
@@ -5592,6 +6052,9 @@ class MainWindow(QMainWindow):
         self._bandwidth_mb_s = float(data.get("bandwidth_mb_s") or 0.0)
         self._strict_fsync = bool(data.get("strict_fsync", False))
         self._auto_publish_ipc = bool(data.get("auto_publish_ipc", False))
+        self._auto_scan_on_add = bool(data.get("auto_scan_on_add", False))
+        self._quick_start = bool(data.get("quick_start", False))
+        self._smart_dept_match = bool(data.get("smart_dept_match", True))
         self._mirror_enabled = bool(data.get("mirror_enabled", False))
         self._mirror_to = str(data.get("mirror_to") or "")
         self._watch_folder = bool(data.get("watch_folder", False))
@@ -5615,6 +6078,15 @@ class MainWindow(QMainWindow):
         presets = data.get("project_presets")
         if isinstance(presets, dict):
             self._project_presets = presets
+        prof_state = data.get("profiles")
+        if isinstance(prof_state, dict):
+            self._profile_mgr = profile_manager.ProfileManager(
+                profiles=prof_state.get("profiles"),
+                active_id=str(prof_state.get("active_id") or ""),
+            )
+        if self._project_presets:
+            self._profile_mgr.migrate_project_presets(self._project_presets)
+        self._refresh_profile_combo()
         self._gemini_api_key = str(data.get("gemini_api_key") or "")
         consistent = data.get("consistent_path")
         if consistent is None:
@@ -5655,7 +6127,8 @@ class MainWindow(QMainWindow):
                         frames=None if frames is None else int(frames),
                         seq=str(item.get("seq", "")),
                         kitsu_id=str(item.get("kitsu_id", "")),
-                        dept=str(item.get("dept", "")))
+                        dept=str(item.get("dept", "")),
+                        kitsu_summary=str(item.get("kitsu_summary", "")))
             state = item.get("state", "new")
             if state == "copying":          # app was closed mid-copy: resume with overwrite
                 state = "partial"
@@ -5685,6 +6158,8 @@ class MainWindow(QMainWindow):
                     pass
         if not self._kitsu_project_id:
             self._kitsu_project_id = str(data.get("kitsu_project_id") or self._kitsu_config.get("project_id") or "")
+        elif self._profile_mgr.find_by_project_id(self._kitsu_project_id):
+            self._auto_switch_profile_for_project(self._kitsu_project_id, "")
         self._update_kitsu_badge()
         self.refresh_tree()
         self._update_previews()

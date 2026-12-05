@@ -97,6 +97,10 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-05]
+  - **Version 2.7.2:**
+    - **Project Profiles & Auto-Switch 2 chiều với Kitsu (`profile_manager.py`):** thêm thanh **`PROFILE:`** (`ComboBox`, `Save`, `+ New`, `Del`) ngay đầu cột trái. Chọn dự án trong Kitsu sẽ tự động switch sang profile tương ứng (đường dẫn nguồn/đích, Mirror, Dailies, Deep QC, Kitsu targets, threads) và ngược lại. Tự động migrate `_project_presets` cũ.
+    - **Tương tác sâu với Kitsu:** thêm cột **`KITSU`** (`COL_KITSU`) + nút **`Sync Kitsu`** để tự khớp shot kéo/thả với `kitsu_id`, điền số frame còn thiếu và hiển thị trạng thái task; thêm **`Kitsu Notes & Quick Status...`** (`KitsuNotesDialog`) xem comment, đổi trạng thái và trả lời trực tiếp; thêm **Smart Dept Match** (`prep` → `Prepare`, `comp` → `Compositing` + `Rendering`); bổ sung `get_task_comments()` & `update_shot_task()` vào `kitsu_client.py`.
+    - **Đơn giản hóa Check & Copy (giữ riêng `SCAN` và `START`):** thêm **`Check Dest Files`** (`DestCheckDialog`), chuột phải **`Use This Path (Remove Other Dup)`** cho shot bị trùng `(dup 1/N)`, và các tuỳ chọn trong Settings (`Auto-Scan on Add/Paste/Drop`, `Quick Start (Skip Confirm)`, `Smart Dept Match`).
   - **Version 2.7.1:** sửa lỗi bấm `START` / `DRY RUN` không chạy copy (`TypeError: 'str' object is not callable` do trùng tên giữa thuộc tính và hàm `self._mirror_to` — đổi tên hàm thành `_mirror_path()`) và thêm bài test AST chống trùng tên trong `tests/test_core.py`.
   - **Version 2.7:**
     - **Sửa lỗi bấm nút `KITSU...` không mở hộp thoại:** cập nhật `_save_current_project_preset()` và `_apply_project_preset()` đọc đúng các biến cấu hình mới trong Settings (`_watch_folder`, `_auto_publish_ipc`, `_mirror_enabled`, `_mirror_to`).

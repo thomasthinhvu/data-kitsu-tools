@@ -690,17 +690,25 @@ class KitsuClient:
                 )
         return created if isinstance(created, dict) else {}
 
-    def update_shot_task_on_publish(
+    def get_task_comments(self, task_id: str, limit: int = 15) -> list[dict[str, Any]]:
+        """Fetch recent comments for a task (newest first)."""
+        if not task_id:
+            return []
+        data = self._request("GET", f"data/tasks/{task_id}/comments")
+        if not isinstance(data, list):
+            return []
+        # Sort newest first by created_at / updated_at if present
+        items = [c for c in data if isinstance(c, dict)]
+        items.sort(key=lambda c: str(c.get("created_at") or ""), reverse=True)
+        return items[: max(1, limit)]
+
+    def _resolve_shot_task_and_status(
         self,
         project_id: str,
         shot_id: str,
-        dest_path: str,
-        task_type_name: str = "Compositing",
-        status_name: str = "ĐợiCheck",
-        preview_path: str | Path | None = None,
-        revision: int | None = None,
-    ) -> dict[str, Any]:
-        """Change a shot's task status and publish destination path + Revision preview."""
+        task_type_name: str,
+        status_name: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         if not shot_id:
             raise KitsuError("Shot has no Kitsu ID.")
         task_types = self.get_task_types(project_id)
@@ -721,10 +729,49 @@ class KitsuClient:
         status_obj = self.find_task_status(statuses, status_name)
         if not status_obj:
             raise KitsuError(f'Task status "{status_name}" not found in Kitsu project.')
+        return target_task, status_obj
 
+    def update_shot_task(
+        self,
+        project_id: str,
+        shot_id: str,
+        task_type_name: str = "Compositing",
+        status_name: str = "Done",
+        comment: str = "",
+        preview_path: str | Path | None = None,
+        revision: int | None = None,
+    ) -> dict[str, Any]:
+        """Update a shot's task status and optionally post a comment/preview."""
+        target_task, status_obj = self._resolve_shot_task_and_status(
+            project_id=project_id,
+            shot_id=shot_id,
+            task_type_name=task_type_name,
+            status_name=status_name,
+        )
         return self.add_comment(
             task_id=str(target_task["id"]),
             task_status_id=str(status_obj["id"]),
+            comment=str(comment or ""),
+            preview_path=preview_path,
+            revision=revision,
+        )
+
+    def update_shot_task_on_publish(
+        self,
+        project_id: str,
+        shot_id: str,
+        dest_path: str,
+        task_type_name: str = "Compositing",
+        status_name: str = "ĐợiCheck",
+        preview_path: str | Path | None = None,
+        revision: int | None = None,
+    ) -> dict[str, Any]:
+        """Change a shot's task status and publish destination path + Revision preview."""
+        return self.update_shot_task(
+            project_id=project_id,
+            shot_id=shot_id,
+            task_type_name=task_type_name,
+            status_name=status_name,
             comment=str(dest_path),
             preview_path=preview_path,
             revision=revision,
