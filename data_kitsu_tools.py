@@ -58,7 +58,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.7"
+APP_VERSION = "2.7.1"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -5072,10 +5072,10 @@ class MainWindow(QMainWindow):
 
         self._launch_copy_worker(plans, total, mode, overwrite_all, dailies, copy_from, paste_to)
 
-    def _mirror_to(self) -> Path | None:
+    def _mirror_path(self) -> Path | None:
         if not self._mirror_enabled:
             return None
-        txt = self._mirror_to_text() if hasattr(self, "_mirror_to_text") else self._mirror_to_str()
+        txt = self._mirror_to_str()
         return Path(txt) if txt else None
 
     def _mirror_to_str(self) -> str:
@@ -5118,7 +5118,7 @@ class MainWindow(QMainWindow):
                 "note": note,
                 "warn": s.name in vdiff_map,
             })
-        mirror = self._mirror_to()
+        mirror = self._mirror_path()
         summary = (
             f"Simulation: {len(plans)} shot(s), {total} file(s), "
             f"{format_bytes(check['need'])} needed"
@@ -5227,7 +5227,7 @@ class MainWindow(QMainWindow):
             hash_kind=hash_kind,
         )
         journal_path = (self.recorder.dir / "transfer_journal.jsonl") if self.recorder else None
-        mirror_root = self._mirror_to()
+        mirror_root = self._mirror_path()
         self.worker = CopyWorker(
             plans,
             self.io,

@@ -89,6 +89,7 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-05]
+  - **Version 2.7.1:** fixed `START` / `DRY RUN` copy not launching (`TypeError: 'str' object is not callable` caused by `self._mirror_to` attribute/method name collision — renamed helper method to `_mirror_path()`) and added an AST collision guard in `tests/test_core.py`.
   - **Version 2.7:**
     - **Fixed `KITSU...` button crash:** updated `_save_current_project_preset()` and `_apply_project_preset()` to use the new Settings state (`_watch_folder`, `_auto_publish_ipc`, `_mirror_enabled`, `_mirror_to`) instead of removed main-window checkboxes.
     - **Fixed unexpected shots added on `SCAN`:** `SCAN` now strictly scans only the shots in `SHOTS LIST` (`auto_discover_newer=False` by default) instead of auto-importing unrelated shots from disk; added **`Discover Newer Shots from Disk...`** under `ADD ▾` and `Ctrl+K` for on-demand discovery.

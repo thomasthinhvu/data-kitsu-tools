@@ -119,7 +119,26 @@ def run_tests():
     test_kitsu_column_filter()
     test_prep_comp_split_and_newer_version()
     test_scan_does_not_auto_add_unrelated_shots()
+    test_no_mainwindow_method_attr_collisions()
     print("ALL CORE TESTS PASSED")
+
+
+def test_no_mainwindow_method_attr_collisions():
+    import ast
+    src_path = Path(__file__).resolve().parent.parent / "data_kitsu_tools.py"
+    tree = ast.parse(src_path.read_text(encoding="utf-8"))
+    mw = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MainWindow"][0]
+    methods = {n.name for n in mw.body if isinstance(n, ast.FunctionDef)}
+    attrs = set()
+    for n in ast.walk(mw):
+        if isinstance(n, (ast.Assign, ast.AnnAssign)):
+            targets = [n.target] if isinstance(n, ast.AnnAssign) else n.targets
+            for t in targets:
+                if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                    attrs.add(t.attr)
+    collisions = sorted(methods & attrs)
+    assert not collisions, f"MainWindow method/attribute collisions: {collisions}"
+    print("mainwindow collision test passed")
 
 
 def test_scan_does_not_auto_add_unrelated_shots():
