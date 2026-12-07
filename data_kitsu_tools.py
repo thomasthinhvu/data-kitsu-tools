@@ -6415,120 +6415,194 @@ class MainWindow(QMainWindow):
         else:
             self.disk_space_lbl.setText("")
 
-def apply_dark_theme(app: QApplication):
+def _load_shared_theme_tokens() -> dict:
+    defaults = {
+        "bg_canvas": "#18191D",
+        "bg_panel": "#202227",
+        "bg_card": "#23262D",
+        "bg_input": "#111216",
+        "bg_input_focus": "#0C0D11",
+        "bg_button": "#262930",
+        "bg_button_hover": "#2F333D",
+        "border": "#2E3138",
+        "border_strong": "#3B404C",
+        "accent_primary": "#F3C669",
+        "accent_fg": "#18191D",
+        "accent_selection": "#0A84FF",
+        "accent_secondary": "#49C5B6",
+        "text_primary": "#F0F1F4",
+        "text_secondary": "#9BA1AE",
+        "text_muted": "#6A707E",
+    }
+    try:
+        fp = Path.home() / ".kitsu_docker" / "shared_theme.json"
+        if fp.is_file():
+            raw = json.loads(fp.read_text(encoding="utf-8"))
+            tk = raw.get("tokens") if isinstance(raw, dict) else None
+            if isinstance(tk, dict):
+                for k, v in tk.items():
+                    if k in defaults and isinstance(v, str) and v.startswith("#") and len(v) == 7:
+                        defaults[k] = v
+    except Exception:
+        pass
+    return defaults
+
+
+def _apply_theme_tokens(app: QApplication) -> None:
+    t = _load_shared_theme_tokens()
     app.setStyle("Fusion")
     p = QPalette()
-    text = QColor("#F0F1F4")
-    p.setColor(QPalette.ColorRole.Window, QColor("#18191D"))
+    text = QColor(t["text_primary"])
+    p.setColor(QPalette.ColorRole.Window, QColor(t["bg_canvas"]))
     p.setColor(QPalette.ColorRole.WindowText, text)
-    p.setColor(QPalette.ColorRole.Base, QColor("#18191D"))
-    p.setColor(QPalette.ColorRole.AlternateBase, QColor("#1D1F24"))
+    p.setColor(QPalette.ColorRole.Base, QColor(t["bg_input"]))
+    p.setColor(QPalette.ColorRole.AlternateBase, QColor(t["bg_panel"]))
     p.setColor(QPalette.ColorRole.Text, text)
-    p.setColor(QPalette.ColorRole.Button, QColor("#262930"))
+    p.setColor(QPalette.ColorRole.PlaceholderText, QColor(t["text_muted"]))
+    p.setColor(QPalette.ColorRole.Button, QColor(t["bg_button"]))
     p.setColor(QPalette.ColorRole.ButtonText, text)
-    p.setColor(QPalette.ColorRole.ToolTipBase, QColor("#202227"))
+    p.setColor(QPalette.ColorRole.ToolTipBase, QColor(t["bg_panel"]))
     p.setColor(QPalette.ColorRole.ToolTipText, text)
-    p.setColor(QPalette.ColorRole.Highlight, QColor("#0A84FF"))
+    p.setColor(QPalette.ColorRole.Highlight, QColor(t["accent_selection"]))
     p.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
     app.setPalette(p)
-    app.setStyleSheet("""
-        QMainWindow, QDialog, QWidget {
-            background-color: #18191D;
-            color: #F0F1F4;
+    app.setStyleSheet(f"""
+        QMainWindow, QDialog {{
+            background-color: {t["bg_canvas"]};
+            color: {t["text_primary"]};
             font-family: "Segoe UI", "Inter", Arial, sans-serif;
-        }
-        QGroupBox {
-            background-color: #202227;
-            border: 1px solid #2E3138;
+        }}
+        QWidget {{
+            color: {t["text_primary"]};
+            font-family: "Segoe UI", "Inter", Arial, sans-serif;
+        }}
+        QLabel, QCheckBox, QRadioButton {{
+            background-color: transparent;
+            color: {t["text_primary"]};
+        }}
+        QGroupBox {{
+            background-color: {t["bg_panel"]};
+            border: 1px solid {t["border"]};
             border-radius: 10px;
             margin-top: 10px;
-            padding-top: 10px;
+            padding: 12px 8px 8px 8px;
             font-weight: 600;
-            color: #F0F1F4;
-        }
-        QGroupBox::title {
+            color: {t["text_secondary"]};
+        }}
+        QGroupBox::title {{
             subcontrol-origin: margin;
             left: 12px;
             padding: 0 6px;
-            color: #9BA1AE;
-        }
-        QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox {
-            background-color: #23262D;
-            border: 1px solid #2E3138;
+            background-color: transparent;
+            color: {t["text_secondary"]};
+        }}
+        QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox {{
+            background-color: {t["bg_input"]};
+            border: 1px solid {t["border"]};
+            border-top-color: #0B0C10;
             border-radius: 6px;
             padding: 4px 8px;
-            color: #F0F1F4;
-        }
-        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus {
-            border-color: #F3C669;
-        }
-        QPushButton {
-            background-color: #262930;
-            border: 1px solid #2E3138;
+            color: {t["text_primary"]};
+        }}
+        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus {{
+            background-color: {t["bg_input_focus"]};
+            border: 1px solid {t["accent_primary"]};
+        }}
+        QPushButton {{
+            background-color: {t["bg_button"]};
+            border: 1px solid {t["border"]};
             border-radius: 6px;
             padding: 5px 11px;
-            color: #F0F1F4;
-        }
-        QPushButton:hover {
-            background-color: #2E323B;
-            border-color: #3B404C;
-        }
-        QPushButton:checked {
-            background-color: #F3C669;
-            border-color: #F3C669;
-            color: #18191D;
+            color: {t["text_primary"]};
+        }}
+        QPushButton:hover {{
+            background-color: {t["bg_button_hover"]};
+            border-color: {t["border_strong"]};
+        }}
+        QPushButton:checked {{
+            background-color: {t["accent_primary"]};
+            border-color: {t["accent_primary"]};
+            color: {t["accent_fg"]};
             font-weight: 700;
-        }
-        QTreeWidget, QTableWidget, QListWidget {
-            background-color: #18191D;
-            alternate-background-color: #1D1F24;
-            border: 1px solid #2E3138;
+        }}
+        QTreeWidget, QTableWidget, QListWidget {{
+            background-color: {t["bg_canvas"]};
+            alternate-background-color: {t["bg_panel"]};
+            border: 1px solid {t["border"]};
             border-radius: 8px;
-            gridline-color: #23262D;
-        }
-        QTreeWidget::item, QTableWidget::item {
-            border-bottom: 1px solid #23262D;
-        }
-        QTreeWidget::item:selected, QTableWidget::item:selected {
-            background-color: #0A84FF;
+            gridline-color: {t["border"]};
+        }}
+        QTreeWidget::item, QTableWidget::item {{
+            border-bottom: 1px solid {t["border"]};
+        }}
+        QTreeWidget::item:selected, QTableWidget::item:selected {{
+            background-color: {t["accent_selection"]};
             color: #FFFFFF;
-        }
-        QHeaderView::section {
-            background-color: #202227;
-            color: #9BA1AE;
+        }}
+        QHeaderView::section {{
+            background-color: {t["bg_panel"]};
+            color: {t["text_secondary"]};
             border: none;
-            border-right: 1px solid #2E3138;
-            border-bottom: 1px solid #2E3138;
+            border-right: 1px solid {t["border"]};
+            border-bottom: 1px solid {t["border"]};
             padding: 5px 8px;
             font-weight: 600;
-        }
-        QTabWidget::pane {
-            border: 1px solid #2E3138;
+        }}
+        QTabWidget::pane {{
+            border: 1px solid {t["border"]};
             border-radius: 8px;
-            background-color: #202227;
-        }
-        QTabBar::tab {
-            background-color: #262930;
-            color: #9BA1AE;
-            border: 1px solid #2E3138;
+            background-color: {t["bg_panel"]};
+        }}
+        QTabBar::tab {{
+            background-color: {t["bg_button"]};
+            color: {t["text_secondary"]};
+            border: 1px solid {t["border"]};
             border-radius: 8px;
             padding: 5px 12px;
             margin-right: 4px;
-        }
-        QTabBar::tab:selected {
-            background-color: #F3C669;
-            color: #18191D;
-            border-color: #F3C669;
+        }}
+        QTabBar::tab:selected {{
+            background-color: {t["accent_primary"]};
+            color: {t["accent_fg"]};
+            border-color: {t["accent_primary"]};
             font-weight: 700;
-        }
-        QScrollBar:vertical { background: #18191D; width: 6px; margin: 0; }
-        QScrollBar::handle:vertical { background: #353942; min-height: 24px; border-radius: 3px; }
-        QScrollBar::handle:vertical:hover { background: #4B5160; }
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-        QScrollBar:horizontal { background: #18191D; height: 6px; margin: 0; }
-        QScrollBar::handle:horizontal { background: #353942; min-width: 24px; border-radius: 3px; }
-        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+        }}
+        QScrollBar:vertical {{ background: {t["bg_canvas"]}; width: 6px; margin: 0; }}
+        QScrollBar::handle:vertical {{ background: {t["border_strong"]}; min-height: 24px; border-radius: 3px; }}
+        QScrollBar::handle:vertical:hover {{ background: {t["text_muted"]}; }}
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+        QScrollBar:horizontal {{ background: {t["bg_canvas"]}; height: 6px; margin: 0; }}
+        QScrollBar::handle:horizontal {{ background: {t["border_strong"]}; min-width: 24px; border-radius: 3px; }}
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
     """)
+
+
+def apply_dark_theme(app: QApplication):
+    _apply_theme_tokens(app)
+    if not hasattr(app, "_kitsu_theme_watcher"):
+        try:
+            from PySide6.QtCore import QFileSystemWatcher
+            theme_dir = Path.home() / ".kitsu_docker"
+            theme_file = theme_dir / "shared_theme.json"
+            watcher = QFileSystemWatcher(app)
+            if theme_dir.is_dir():
+                watcher.addPath(str(theme_dir))
+            if theme_file.is_file():
+                watcher.addPath(str(theme_file))
+            deb = QTimer(app)
+            deb.setSingleShot(True)
+            deb.setInterval(120)
+            deb.timeout.connect(lambda: _apply_theme_tokens(app))
+            def _on_fs(_path: str) -> None:
+                if theme_file.is_file() and str(theme_file) not in watcher.files():
+                    watcher.addPath(str(theme_file))
+                deb.start()
+            watcher.fileChanged.connect(_on_fs)
+            watcher.directoryChanged.connect(_on_fs)
+            app._kitsu_theme_watcher = watcher
+            app._kitsu_theme_deb = deb
+        except Exception:
+            pass
 
 
 def main():

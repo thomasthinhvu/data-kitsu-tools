@@ -97,6 +97,8 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-07]
+  - **Version 2.8.1:**
+    - **Ô nhập màu chìm & Đồng bộ màu Live:** chuyển `COPY FROM`, `PASTE TO`, `Filter shots...` và các ô nhập sang nền chìm (`#111216`); sửa nền trong suốt cho `QLabel`/`QCheckBox` trong `QGroupBox`; gắn `QFileSystemWatcher` theo dõi `~/.kitsu_docker/shared_theme.json` để đổi màu live từ `KITSU DOCKER`.
   - **Version 2.8.0:**
     - **Nâng cấp giao diện Score Studio (Pro Dark):** cập nhật `apply_dark_theme()` trong `data_kitsu_tools.py` với toàn bộ QSS & palette Score Studio (`#18191D` canvas, `#202227` panel, `#23262D` input, `#2E3138` hairline border, `#F3C669` pill/focus vàng, `#0A84FF` selection, `#49C5B6` drop-hover dashed teal, và scrollbar mảnh `6px`).
 

@@ -89,6 +89,8 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-07]
+  - **Version 2.8.1:**
+    - **Sunken Inputs & Live Global Theme Sync:** recessed `bg_input` (`#111216`) styling for `COPY FROM`, `PASTE TO`, `Filter shots...`, and all input fields; fixed `QLabel`/`QCheckBox` transparent background inside `QGroupBox`; attached `QFileSystemWatcher` on `~/.kitsu_docker/shared_theme.json` for live color updates from `KITSU DOCKER`.
   - **Version 2.8.0:**
     - **Score Studio (Pro Dark) UI Redesign:** upgraded `apply_dark_theme()` in `data_kitsu_tools.py` with a full Score Studio Pro Dark stylesheet & palette (`#18191D` canvas, `#202227` panels, `#23262D` inputs, `#2E3138` hairline borders, `#F3C669` Warm Gold active pills/focus, `#0A84FF` selection, `#49C5B6` dashed drop-hover, and slim `6px` scrollbars).
 
