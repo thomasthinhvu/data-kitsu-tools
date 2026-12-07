@@ -1204,7 +1204,7 @@ class PathEdit(QLineEdit):
         if event.button() == Qt.MouseButton.LeftButton:
             self.opened.emit()
 
-    DROP_HOVER_STYLE = "QLineEdit { border: 2px solid #3b82f6; background-color: rgba(59, 130, 246, 0.15); }"
+    DROP_HOVER_STYLE = "QLineEdit { border: 1.5px dashed #49C5B6; background-color: #1C2A2C; }"
 
     def _set_drop_hover(self, on: bool):
         self.setStyleSheet(self.DROP_HOVER_STYLE if on else "")
@@ -6418,19 +6418,117 @@ class MainWindow(QMainWindow):
 def apply_dark_theme(app: QApplication):
     app.setStyle("Fusion")
     p = QPalette()
-    text = QColor(230, 230, 230)
-    p.setColor(QPalette.ColorRole.Window, QColor(43, 45, 50))
+    text = QColor("#F0F1F4")
+    p.setColor(QPalette.ColorRole.Window, QColor("#18191D"))
     p.setColor(QPalette.ColorRole.WindowText, text)
-    p.setColor(QPalette.ColorRole.Base, QColor(30, 31, 35))
-    p.setColor(QPalette.ColorRole.AlternateBase, QColor(43, 45, 50))
+    p.setColor(QPalette.ColorRole.Base, QColor("#18191D"))
+    p.setColor(QPalette.ColorRole.AlternateBase, QColor("#1D1F24"))
     p.setColor(QPalette.ColorRole.Text, text)
-    p.setColor(QPalette.ColorRole.Button, QColor(60, 63, 70))
+    p.setColor(QPalette.ColorRole.Button, QColor("#262930"))
     p.setColor(QPalette.ColorRole.ButtonText, text)
-    p.setColor(QPalette.ColorRole.ToolTipBase, QColor(30, 31, 35))
+    p.setColor(QPalette.ColorRole.ToolTipBase, QColor("#202227"))
     p.setColor(QPalette.ColorRole.ToolTipText, text)
-    p.setColor(QPalette.ColorRole.Highlight, QColor(58, 120, 200))
-    p.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
+    p.setColor(QPalette.ColorRole.Highlight, QColor("#0A84FF"))
+    p.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
     app.setPalette(p)
+    app.setStyleSheet("""
+        QMainWindow, QDialog, QWidget {
+            background-color: #18191D;
+            color: #F0F1F4;
+            font-family: "Segoe UI", "Inter", Arial, sans-serif;
+        }
+        QGroupBox {
+            background-color: #202227;
+            border: 1px solid #2E3138;
+            border-radius: 10px;
+            margin-top: 10px;
+            padding-top: 10px;
+            font-weight: 600;
+            color: #F0F1F4;
+        }
+        QGroupBox::title {
+            subcontrol-origin: margin;
+            left: 12px;
+            padding: 0 6px;
+            color: #9BA1AE;
+        }
+        QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox {
+            background-color: #23262D;
+            border: 1px solid #2E3138;
+            border-radius: 6px;
+            padding: 4px 8px;
+            color: #F0F1F4;
+        }
+        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus {
+            border-color: #F3C669;
+        }
+        QPushButton {
+            background-color: #262930;
+            border: 1px solid #2E3138;
+            border-radius: 6px;
+            padding: 5px 11px;
+            color: #F0F1F4;
+        }
+        QPushButton:hover {
+            background-color: #2E323B;
+            border-color: #3B404C;
+        }
+        QPushButton:checked {
+            background-color: #F3C669;
+            border-color: #F3C669;
+            color: #18191D;
+            font-weight: 700;
+        }
+        QTreeWidget, QTableWidget, QListWidget {
+            background-color: #18191D;
+            alternate-background-color: #1D1F24;
+            border: 1px solid #2E3138;
+            border-radius: 8px;
+            gridline-color: #23262D;
+        }
+        QTreeWidget::item, QTableWidget::item {
+            border-bottom: 1px solid #23262D;
+        }
+        QTreeWidget::item:selected, QTableWidget::item:selected {
+            background-color: #0A84FF;
+            color: #FFFFFF;
+        }
+        QHeaderView::section {
+            background-color: #202227;
+            color: #9BA1AE;
+            border: none;
+            border-right: 1px solid #2E3138;
+            border-bottom: 1px solid #2E3138;
+            padding: 5px 8px;
+            font-weight: 600;
+        }
+        QTabWidget::pane {
+            border: 1px solid #2E3138;
+            border-radius: 8px;
+            background-color: #202227;
+        }
+        QTabBar::tab {
+            background-color: #262930;
+            color: #9BA1AE;
+            border: 1px solid #2E3138;
+            border-radius: 8px;
+            padding: 5px 12px;
+            margin-right: 4px;
+        }
+        QTabBar::tab:selected {
+            background-color: #F3C669;
+            color: #18191D;
+            border-color: #F3C669;
+            font-weight: 700;
+        }
+        QScrollBar:vertical { background: #18191D; width: 6px; margin: 0; }
+        QScrollBar::handle:vertical { background: #353942; min-height: 24px; border-radius: 3px; }
+        QScrollBar::handle:vertical:hover { background: #4B5160; }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+        QScrollBar:horizontal { background: #18191D; height: 6px; margin: 0; }
+        QScrollBar::handle:horizontal { background: #353942; min-width: 24px; border-radius: 3px; }
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+    """)
 
 
 def main():

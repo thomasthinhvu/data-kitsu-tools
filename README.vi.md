@@ -96,6 +96,10 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-07]
+  - **Version 2.8.0:**
+    - **Nâng cấp giao diện Score Studio (Pro Dark):** cập nhật `apply_dark_theme()` trong `data_kitsu_tools.py` với toàn bộ QSS & palette Score Studio (`#18191D` canvas, `#202227` panel, `#23262D` input, `#2E3138` hairline border, `#F3C669` pill/focus vàng, `#0A84FF` selection, `#49C5B6` drop-hover dashed teal, và scrollbar mảnh `6px`).
+
 - [26-12-05]
   - **Version 2.7.2:**
     - **Project Profiles & Auto-Switch 2 chiều với Kitsu (`profile_manager.py`):** thêm thanh **`PROFILE:`** (`ComboBox`, `Save`, `+ New`, `Del`) ngay đầu cột trái. Chọn dự án trong Kitsu sẽ tự động switch sang profile tương ứng (đường dẫn nguồn/đích, Mirror, Dailies, Deep QC, Kitsu targets, threads) và ngược lại. Tự động migrate `_project_presets` cũ.
