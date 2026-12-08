@@ -95,6 +95,7 @@ python3 data_kitsu_tools.py
     - **Score Studio (Pro Dark) UI Redesign:** upgraded `apply_dark_theme()` in `data_kitsu_tools.py` with a full Score Studio Pro Dark stylesheet & palette (`#18191D` canvas, `#202227` panels, `#23262D` inputs, `#2E3138` hairline borders, `#F3C669` Warm Gold active pills/focus, `#0A84FF` selection, `#49C5B6` dashed drop-hover, and slim `6px` scrollbars).
 
 - [26-12-08]
+  - **Version 2.9.1:** reduced `QCheckBox::indicator` size by 30% (`16px` → `11px`) for a cleaner compact fit.
   - **Version 2.9:**
     - **High-contrast Checkbox UI:** styled `QCheckBox::indicator` across the entire app to match the dark recessed path input boxes (`bg_input` + strong border) with a crisp white checkmark (`assets/checkbox_check.png`) when checked.
 - [26-12-07]

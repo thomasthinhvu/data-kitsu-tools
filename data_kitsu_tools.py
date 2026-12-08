@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.9"
+APP_VERSION = "2.9.1"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -6485,12 +6485,12 @@ def _apply_theme_tokens(app: QApplication) -> None:
             spacing: 7px;
         }}
         QCheckBox::indicator {{
-            width: 16px;
-            height: 16px;
+            width: 11px;
+            height: 11px;
             background-color: {t["bg_input"]};
-            border: 1.5px solid {t["border_strong"]};
+            border: 1px solid {t["border_strong"]};
             border-top-color: #0B0C10;
-            border-radius: 4px;
+            border-radius: 3px;
         }}
         QCheckBox::indicator:hover {{
             border-color: {t["accent_primary"]};
@@ -6498,7 +6498,7 @@ def _apply_theme_tokens(app: QApplication) -> None:
         }}
         QCheckBox::indicator:checked {{
             background-color: {t["accent_primary"]};
-            border: 1.5px solid {t["accent_primary"]};
+            border: 1px solid {t["accent_primary"]};
             image: url({check_icon});
         }}
         QCheckBox::indicator:disabled {{

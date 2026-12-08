@@ -103,6 +103,7 @@ python3 data_kitsu_tools.py
     - **Nâng cấp giao diện Score Studio (Pro Dark):** cập nhật `apply_dark_theme()` trong `data_kitsu_tools.py` với toàn bộ QSS & palette Score Studio (`#18191D` canvas, `#202227` panel, `#23262D` input, `#2E3138` hairline border, `#F3C669` pill/focus vàng, `#0A84FF` selection, `#49C5B6` drop-hover dashed teal, và scrollbar mảnh `6px`).
 
 - [26-12-08]
+  - **Version 2.9.1:** thu nhỏ kích thước ô `QCheckBox::indicator` đi 30% (`16px` → `11px`) cho gọn gàng hơn.
   - **Version 2.9:**
     - **Làm đậm ô CheckBox cho dễ nhìn:** style lại `QCheckBox::indicator` toàn app dùng nền tối `bg_input` đồng bộ với các ô nhập path, viền rõ nét và dấu tick trắng (`assets/checkbox_check.png`) khi được chọn.
 - [26-12-07]
