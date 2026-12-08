@@ -94,6 +94,9 @@ python3 data_kitsu_tools.py
   - **Version 2.8.0:**
     - **Score Studio (Pro Dark) UI Redesign:** upgraded `apply_dark_theme()` in `data_kitsu_tools.py` with a full Score Studio Pro Dark stylesheet & palette (`#18191D` canvas, `#202227` panels, `#23262D` inputs, `#2E3138` hairline borders, `#F3C669` Warm Gold active pills/focus, `#0A84FF` selection, `#49C5B6` dashed drop-hover, and slim `6px` scrollbars).
 
+- [26-12-08]
+  - **Version 2.9:**
+    - **High-contrast Checkbox UI:** styled `QCheckBox::indicator` across the entire app to match the dark recessed path input boxes (`bg_input` + strong border) with a crisp white checkmark (`assets/checkbox_check.png`) when checked.
 - [26-12-07]
   - **Version 2.8:**
     - **Fixed missing right-click context menu in `SHOTS LIST`:** moved `can_kitsu` initialization before `act_kitsu_notes` in `MainWindow.on_tree_context_menu()` (resolving `UnboundLocalError`), and added `test_tree_context_menu_no_error()` regression test in `tests/test_core.py`.

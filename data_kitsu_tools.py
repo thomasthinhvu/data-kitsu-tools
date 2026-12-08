@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.8"
+APP_VERSION = "2.9"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -6466,6 +6466,7 @@ def _apply_theme_tokens(app: QApplication) -> None:
     p.setColor(QPalette.ColorRole.Highlight, QColor(t["accent_selection"]))
     p.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
     app.setPalette(p)
+    check_icon = (Path(__file__).resolve().parent / "assets" / "checkbox_check.png").as_posix()
     app.setStyleSheet(f"""
         QMainWindow, QDialog {{
             background-color: {t["bg_canvas"]};
@@ -6479,6 +6480,30 @@ def _apply_theme_tokens(app: QApplication) -> None:
         QLabel, QCheckBox, QRadioButton {{
             background-color: transparent;
             color: {t["text_primary"]};
+        }}
+        QCheckBox {{
+            spacing: 7px;
+        }}
+        QCheckBox::indicator {{
+            width: 16px;
+            height: 16px;
+            background-color: {t["bg_input"]};
+            border: 1.5px solid {t["border_strong"]};
+            border-top-color: #0B0C10;
+            border-radius: 4px;
+        }}
+        QCheckBox::indicator:hover {{
+            border-color: {t["accent_primary"]};
+            background-color: {t["bg_input_focus"]};
+        }}
+        QCheckBox::indicator:checked {{
+            background-color: {t["accent_primary"]};
+            border: 1.5px solid {t["accent_primary"]};
+            image: url({check_icon});
+        }}
+        QCheckBox::indicator:disabled {{
+            background-color: {t["bg_panel"]};
+            border-color: {t["border"]};
         }}
         QGroupBox {{
             background-color: {t["bg_panel"]};
