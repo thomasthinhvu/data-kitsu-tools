@@ -120,7 +120,55 @@ def run_tests():
     test_prep_comp_split_and_newer_version()
     test_scan_does_not_auto_add_unrelated_shots()
     test_no_mainwindow_method_attr_collisions()
+    test_tree_context_menu_no_error()
     print("ALL CORE TESTS PASSED")
+
+
+def test_tree_context_menu_no_error():
+    import os
+    from unittest import mock
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QApplication, QMenu
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+
+    captured: list[str] = []
+
+    class _FakeMenu(QMenu):
+        def exec(self, *_args, **_kwargs):
+            captured.extend(a.text() for a in self.actions() if a.text())
+            return None
+
+    with mock.patch.object(dkt.MainWindow, "restore_session", return_value=False), \
+         mock.patch.object(dkt.MainWindow, "save_session", return_value=None), \
+         mock.patch.object(dkt.MainWindow, "_apply_kitsu_docker_sso", return_value=False), \
+         mock.patch.object(dkt.MainWindow, "_start_ipc_server", return_value=None), \
+         mock.patch.object(dkt.QTimer, "start", return_value=None), \
+         mock.patch.object(dkt, "QMenu", _FakeMenu):
+        win = dkt.MainWindow()
+        try:
+            # 1) Right-click on a shot row
+            win.shots = [dkt.Shot(name="HHCC_SC01_010", frames=24, seq="SC01")]
+            win.refresh_tree()
+            item = win.tree.topLevelItem(0)
+            assert item is not None
+            rect = win.tree.visualItemRect(item)
+            win.on_tree_context_menu(rect.center())
+            assert any("Open in RV" in t for t in captured), captured
+            assert any("Kitsu Notes" in t for t in captured), captured
+            assert any("Check Dest Files" in t for t in captured), captured
+            assert any("Remove" in t for t in captured), captured
+
+            # 2) Right-click on empty area
+            captured.clear()
+            win.on_tree_context_menu(QPoint(5, 500))
+            assert any("Paste" in t for t in captured), captured
+            print("tree context menu regression test passed")
+        finally:
+            win.close()
+            win.deleteLater()
+            _app.processEvents()
 
 
 def test_no_mainwindow_method_attr_collisions():

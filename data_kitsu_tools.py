@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.7.2"
+APP_VERSION = "2.8"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -4936,6 +4936,11 @@ class MainWindow(QMainWindow):
                     act_use.triggered.connect(
                         lambda _=False, i=index, p=spath: self.use_suggested_folder(i, p)
                     )
+            can_kitsu = bool(
+                self._kitsu_client.access_token
+                and (self._kitsu_project_id or self._kitsu_config.get("project_id"))
+                and not self._busy()
+            )
             act_kitsu_notes = menu.addAction("Kitsu Notes & Quick Status...")
             act_kitsu_notes.setEnabled(can_kitsu and bool(shot.kitsu_id))
             act_kitsu_notes.setToolTip(
@@ -4947,11 +4952,6 @@ class MainWindow(QMainWindow):
 
             act_kitsu_now = menu.addAction(
                 f"Update Kitsu Now ({len(selected_indices)})" if len(selected_indices) > 1 else "Update Kitsu Now"
-            )
-            can_kitsu = bool(
-                self._kitsu_client.access_token
-                and (self._kitsu_project_id or self._kitsu_config.get("project_id"))
-                and not self._busy()
             )
             act_kitsu_now.setEnabled(can_kitsu)
             act_kitsu_now.setToolTip(
