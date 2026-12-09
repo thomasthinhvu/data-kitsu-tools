@@ -102,6 +102,10 @@ python3 data_kitsu_tools.py
   - **Version 2.8.0:**
     - **Nâng cấp giao diện Score Studio (Pro Dark):** cập nhật `apply_dark_theme()` trong `data_kitsu_tools.py` với toàn bộ QSS & palette Score Studio (`#18191D` canvas, `#202227` panel, `#23262D` input, `#2E3138` hairline border, `#F3C669` pill/focus vàng, `#0A84FF` selection, `#49C5B6` drop-hover dashed teal, và scrollbar mảnh `6px`).
 
+- [26-12-09]
+  - **Version 2.10:**
+    - **Thanh Quick Fetch Shot ngay trên Main UI (`SHOTS LIST`):** thêm thanh Quick Fetch 1 dòng gồm lọc **`Task`**, **`Status`** (chọn nhiều), **`Assign`** (chọn nhiều + `Assigned to Me` / `Unassigned` + tìm nhanh) cùng các nút **`⚡ Fetch`** (nạp thay thế), **`+ Add`** (nạp thêm) và **`↻`** (làm mới danh sách lựa chọn), giữ `SCAN` và `START` tách biệt.
+    - **Lọc chuẩn theo từng Task & lưu cấu hình:** thêm `filter_kitsu_quick_records()`, `format_kitsu_task_summary()` (hiện luôn trạng thái vào cột `KITSU`), `KitsuQuickFetchWorker`, và lưu bộ lọc Quick Fetch vào `session.json` lẫn `ProjectProfile`.
 - [26-12-08]
   - **Version 2.9.1:** thu nhỏ kích thước ô `QCheckBox::indicator` đi 30% (`16px` → `11px`) cho gọn gàng hơn.
   - **Version 2.9:**

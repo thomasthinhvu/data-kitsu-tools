@@ -94,6 +94,10 @@ python3 data_kitsu_tools.py
   - **Version 2.8.0:**
     - **Score Studio (Pro Dark) UI Redesign:** upgraded `apply_dark_theme()` in `data_kitsu_tools.py` with a full Score Studio Pro Dark stylesheet & palette (`#18191D` canvas, `#202227` panels, `#23262D` inputs, `#2E3138` hairline borders, `#F3C669` Warm Gold active pills/focus, `#0A84FF` selection, `#49C5B6` dashed drop-hover, and slim `6px` scrollbars).
 
+- [26-12-09]
+  - **Version 2.10:**
+    - **Quick Fetch Shot bar on Main UI (`SHOTS LIST`):** added a 1-line Quick Fetch bar (`Task`, multi-select `Status`, searchable multi-select `Assign` with `Assigned to Me` / `Unassigned`, **`⚡ Fetch`**, **`+ Add`**, and **`↻`**) directly above `SHOTS LIST` to load and filter Kitsu shots into the list without opening the full Kitsu dialog (keeping `SCAN` and `START` separate).
+    - **Task-scoped filtering & persistence:** added `filter_kitsu_quick_records()`, `format_kitsu_task_summary()` (populates `KITSU` column immediately on fetch), `KitsuQuickFetchWorker`, and saved filter state in both `session.json` and `ProjectProfile`.
 - [26-12-08]
   - **Version 2.9.1:** reduced `QCheckBox::indicator` size by 30% (`16px` → `11px`) for a cleaner compact fit.
   - **Version 2.9:**

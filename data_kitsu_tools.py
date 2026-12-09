@@ -54,12 +54,12 @@ from PySide6.QtWidgets import (
     QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
     QRadioButton, QScrollArea, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QWidget, QMenu, QInputDialog, QDialog,
+    QTreeWidgetItem, QVBoxLayout, QWidget, QWidgetAction, QMenu, QInputDialog, QDialog,
     QToolButton, QSpinBox, QCompleter,
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.9.1"
+APP_VERSION = "2.10"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -874,12 +874,14 @@ def shots_from_kitsu(records: list[dict], include_episode_in_seq: bool = False) 
                 frames = int(frames_val)
             except (TypeError, ValueError):
                 frames = None
+        kitsu_summary = format_kitsu_task_summary(rec.get("tasks") or {})
         shots.append(
             Shot(
                 name=name,
                 frames=frames,
                 seq=seq_label or ep,
                 kitsu_id=str(rec.get("id") or ""),
+                kitsu_summary=kitsu_summary,
             )
         )
     return shots
@@ -1887,6 +1889,103 @@ def filter_kitsu_record(
                 return False
 
     return True
+
+
+def format_kitsu_task_summary(tasks: dict, preferred_task: str = "") -> str:
+    """Build compact Kitsu summary string like 'Comp:ĐợiCheck | Prep:App' from rec['tasks']."""
+    if not isinstance(tasks, dict) or not tasks:
+        return ""
+    items = list(tasks.items())
+    pref = (preferred_task or "").strip().lower()
+    if pref:
+        items.sort(key=lambda kv: (0 if kv[0].strip().lower() == pref else 1, kv[0].lower()))
+    parts: list[str] = []
+    for tname, tinfo in items:
+        if not isinstance(tinfo, dict):
+            continue
+        st = str(tinfo.get("status_short") or tinfo.get("status") or "").strip()
+        if not st:
+            continue
+        parts.append(f"{tname.strip()[:6]}:{st}")
+        if len(parts) >= 3:
+            break
+    return " | ".join(parts)
+
+
+def filter_kitsu_quick_records(
+    records: list[dict],
+    *,
+    task_col: str = "",
+    statuses: set[str] | None = None,
+    assignees: set[str] | None = None,
+    me_id: str = "",
+    me_name: str = "",
+) -> list[dict]:
+    """Filter Kitsu shot records by optional task column, status set, and assignee set."""
+    wanted_task = (task_col or "").strip().lower()
+    wanted_statuses = {s.strip().lower() for s in (statuses or set()) if str(s).strip()}
+    wanted_assignees = {str(a).strip() for a in (assignees or set()) if str(a).strip()}
+    me_name_low = (me_name or "").strip().lower()
+
+    def _assignee_match(t_assignees: list, t_ids: list) -> bool:
+        if not wanted_assignees:
+            return True
+        a_names_low = {str(a).strip().lower() for a in (t_assignees or []) if str(a).strip()}
+        a_ids_str = {str(i).strip() for i in (t_ids or []) if str(i).strip()}
+        for af in wanted_assignees:
+            if af == "__NONE__" and not a_names_low and not a_ids_str:
+                return True
+            if af == "__ME__":
+                if (me_id and me_id in a_ids_str) or (me_name_low and me_name_low in a_names_low):
+                    return True
+            elif af.lower() in a_names_low:
+                return True
+        return False
+
+    def _status_match(tinfo: dict) -> bool:
+        if not wanted_statuses:
+            return True
+        st = str(tinfo.get("status") or "").strip().lower()
+        st_short = str(tinfo.get("status_short") or "").strip().lower()
+        return (st in wanted_statuses) or (bool(st_short) and st_short in wanted_statuses)
+
+    out: list[dict] = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        tasks = rec.get("tasks") or {}
+        if wanted_task:
+            matched_task = None
+            for tname, tinfo in tasks.items():
+                if tname.strip().lower() == wanted_task:
+                    matched_task = tinfo
+                    break
+            if not isinstance(matched_task, dict):
+                continue
+            if not _status_match(matched_task):
+                continue
+            if not _assignee_match(matched_task.get("assignees") or [], matched_task.get("assignee_ids") or []):
+                continue
+            out.append(rec)
+            continue
+
+        # Any Task mode
+        if not wanted_statuses and not wanted_assignees:
+            out.append(rec)
+            continue
+        if not wanted_statuses and wanted_assignees:
+            if _assignee_match(rec.get("assignees") or [], rec.get("assignee_ids") or []):
+                out.append(rec)
+            continue
+        # When status filter is active, match if ANY task satisfies both status and assignee filter
+        if any(
+            isinstance(tinfo, dict)
+            and _status_match(tinfo)
+            and _assignee_match(tinfo.get("assignees") or [], tinfo.get("assignee_ids") or [])
+            for tinfo in tasks.values()
+        ):
+            out.append(rec)
+    return out
 
 
 def _kitsu_status_accent(label: str) -> str:
@@ -2901,6 +3000,168 @@ def keep_only_selected_duplicate(shots: list[Shot], keep_index: int) -> tuple[li
     return kept, removed
 
 
+class _CheckableDropdownButton(QPushButton):
+    """Multi-select checkable dropdown button using a scrollable QMenu."""
+
+    selectionChanged = Signal()
+
+    def __init__(self, prefix: str, searchable: bool = False, parent=None):
+        super().__init__(parent)
+        self._prefix = prefix
+        self._searchable = searchable
+        self._items: list[tuple[str, str]] = []  # (label, value)
+        self._selected: set[str] = set()
+        self._checks: dict[str, QCheckBox] = {}
+        self._menu = QMenu(self)
+        self._build_menu()
+        self.clicked.connect(self._open_menu)
+        self._update_label()
+
+    def _build_menu(self):
+        self._menu.clear()
+        self._checks.clear()
+        panel = QWidget(self._menu)
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(4)
+
+        top = QHBoxLayout()
+        btn_all = QPushButton("All (Clear)")
+        btn_all.setStyleSheet("font-size: 11px; padding: 2px 8px;")
+        btn_all.clicked.connect(self.clear_selection)
+        top.addWidget(btn_all)
+        lay.addLayout(top)
+
+        self._search = None
+        if self._searchable:
+            self._search = QLineEdit()
+            self._search.setPlaceholderText("Search...")
+            self._search.setClearButtonEnabled(True)
+            self._search.textChanged.connect(self._apply_search)
+            lay.addWidget(self._search)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFixedWidth(220)
+        scroll.setMaximumHeight(240)
+        body = QWidget()
+        self._body_lay = QVBoxLayout(body)
+        self._body_lay.setContentsMargins(2, 2, 2, 2)
+        self._body_lay.setSpacing(3)
+        self._body_lay.addStretch(1)
+        scroll.setWidget(body)
+        lay.addWidget(scroll)
+
+        wa = QWidgetAction(self._menu)
+        wa.setDefaultWidget(panel)
+        self._menu.addAction(wa)
+
+    def _open_menu(self):
+        if self._search is not None:
+            self._search.clear()
+            self._search.setFocus()
+        self._menu.exec(self.mapToGlobal(self.rect().bottomLeft()))
+
+    def _apply_search(self, text: str):
+        needle = (text or "").strip().lower()
+        for val, cb in self._checks.items():
+            cb.setVisible(not needle or needle in cb.text().lower())
+
+    def set_items(self, items: list[tuple[str, str]]):
+        """items: list of (display_label, value)."""
+        self._items = list(items)
+        while self._body_lay.count() > 1:
+            it = self._body_lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+        self._checks.clear()
+        for label, val in self._items:
+            cb = QCheckBox(label)
+            cb.setChecked(val in self._selected)
+            cb.toggled.connect(lambda checked, v=val: self._on_check_toggled(v, checked))
+            self._checks[val] = cb
+            self._body_lay.insertWidget(self._body_lay.count() - 1, cb)
+        self._update_label()
+
+    def _on_check_toggled(self, val: str, checked: bool):
+        if checked:
+            self._selected.add(val)
+        else:
+            self._selected.discard(val)
+        self._update_label()
+        self.selectionChanged.emit()
+
+    def selected_values(self) -> list[str]:
+        return [v for _, v in self._items if v in self._selected] + [
+            v for v in sorted(self._selected) if all(v != val for _, val in self._items)
+        ]
+
+    def set_selected_values(self, values: list[str] | set[str]):
+        self._selected = {str(v) for v in (values or []) if str(v)}
+        for val, cb in self._checks.items():
+            cb.blockSignals(True)
+            cb.setChecked(val in self._selected)
+            cb.blockSignals(False)
+        self._update_label()
+
+    def clear_selection(self):
+        self.set_selected_values(set())
+        self.selectionChanged.emit()
+
+    def _update_label(self):
+        if not self._selected:
+            self.setText(f"{self._prefix}: All ▾")
+            return
+        labels = [lbl for lbl, val in self._items if val in self._selected]
+        if not labels:
+            labels = sorted(self._selected)
+        if len(labels) == 1:
+            txt = labels[0]
+            if txt == "Assigned to Me":
+                txt = "Me"
+            elif len(txt) > 12:
+                txt = txt[:11] + "…"
+            self.setText(f"{self._prefix}: {txt} ▾")
+        else:
+            self.setText(f"{self._prefix}: {len(labels)} sel ▾")
+
+
+class KitsuQuickFetchWorker(QThread):
+    """Fetch Kitsu project metadata or filtered shot records asynchronously."""
+
+    meta_ready = Signal(list, list, list)            # task_types, statuses, persons
+    shots_ready = Signal(list, list, list, list, bool)  # records, task_types, statuses, persons, replace
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        client: kitsu_client.KitsuClient,
+        project_id: str,
+        *,
+        meta_only: bool = False,
+        replace: bool = True,
+    ):
+        super().__init__()
+        self.client = client
+        self.project_id = project_id
+        self.meta_only = meta_only
+        self.replace = replace
+
+    def run(self):
+        try:
+            task_types = self.client.get_task_types(self.project_id)
+            statuses = self.client.get_task_statuses(self.project_id)
+            persons = self.client.get_persons()
+            if self.meta_only:
+                self.meta_ready.emit(task_types, statuses, persons)
+                return
+            records = self.client.get_shots(self.project_id, include_tasks=True)
+            self.shots_ready.emit(records, task_types, statuses, persons, self.replace)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class KitsuSyncWorker(QThread):
     """Fetch Kitsu project shots, task types, statuses, and per-shot task summaries."""
 
@@ -3244,6 +3505,7 @@ class MainWindow(QMainWindow):
         self._kitsu_project_id: str = ""
         self._kitsu_pub_workers: list = []
         self._sync_worker = None
+        self._quick_fetch_worker = None
         self._project_presets: dict[str, dict] = {}
         self._profile_mgr = profile_manager.ProfileManager()
         self._gemini_api_key: str = ""
@@ -3276,6 +3538,8 @@ class MainWindow(QMainWindow):
             self._update_kitsu_badge()
             self.log(f"{APP_NAME} {APP_VERSION} ready. Drop a CSV file to start.")
         self._refresh_profile_combo()
+        if self._kitsu_client.access_token and (self._kitsu_project_id or self._kitsu_config.get("project_id")):
+            QTimer.singleShot(250, self._refresh_quick_fetch_meta)
         self._autosave = QTimer(self)
         self._autosave.timeout.connect(self.save_session)
         self._autosave.start(20000)         # save every 20 seconds
@@ -3615,6 +3879,46 @@ class MainWindow(QMainWindow):
         title_row.addWidget(self.btn_radar)
         title_row.addWidget(self.btn_palette)
         right.addLayout(title_row)
+
+        qf_bar = QHBoxLayout()
+        qf_bar.setSpacing(5)
+        qf_lbl = QLabel("Quick Fetch:")
+        qf_lbl.setStyleSheet("font-size: 11px; font-weight: bold; color: #b8bec8;")
+        self.cmb_qf_task = QComboBox()
+        self.cmb_qf_task.setMinimumHeight(24)
+        self.cmb_qf_task.addItem("Any Task", "")
+        for _t in ("Compositing", "Prepare", "Rendering"):
+            self.cmb_qf_task.addItem(_t, _t)
+        self.cmb_qf_task.setToolTip("Optional Kitsu task column to scope Status & Assignment filters")
+        self.btn_qf_status = _CheckableDropdownButton("Status", searchable=False)
+        self.btn_qf_status.setMinimumHeight(24)
+        self.btn_qf_status.setToolTip("Filter Kitsu shots by one or more task statuses")
+        self.btn_qf_status.set_items([(s, s) for s in ("WIP", "ĐợiCheck", "Retake", "Approved", "Todo")])
+        self.btn_qf_assignee = _CheckableDropdownButton("Assign", searchable=True)
+        self.btn_qf_assignee.setMinimumHeight(24)
+        self.btn_qf_assignee.setToolTip("Filter Kitsu shots by artist assignment")
+        self.btn_qf_assignee.set_items([("Assigned to Me", "__ME__"), ("Unassigned", "__NONE__")])
+        self.btn_qf_fetch = QPushButton("⚡ Fetch")
+        self.btn_qf_fetch.setMinimumHeight(24)
+        self.btn_qf_fetch.setToolTip("Quick-fetch matching Kitsu shots and replace SHOTS LIST")
+        self.btn_qf_fetch.clicked.connect(lambda _=False: self.quick_fetch_shots(replace=True))
+        self.btn_qf_add = QPushButton("+ Add")
+        self.btn_qf_add.setMinimumHeight(24)
+        self.btn_qf_add.setToolTip("Quick-fetch matching Kitsu shots and append to SHOTS LIST")
+        self.btn_qf_add.clicked.connect(lambda _=False: self.quick_fetch_shots(replace=False))
+        self.btn_qf_refresh = QPushButton("↻")
+        self.btn_qf_refresh.setFixedWidth(28)
+        self.btn_qf_refresh.setMinimumHeight(24)
+        self.btn_qf_refresh.setToolTip("Refresh Kitsu Task, Status & Artist choices")
+        self.btn_qf_refresh.clicked.connect(self._refresh_quick_fetch_meta)
+        qf_bar.addWidget(qf_lbl)
+        qf_bar.addWidget(self.cmb_qf_task, 1)
+        qf_bar.addWidget(self.btn_qf_status, 1)
+        qf_bar.addWidget(self.btn_qf_assignee, 1)
+        qf_bar.addWidget(self.btn_qf_fetch)
+        qf_bar.addWidget(self.btn_qf_add)
+        qf_bar.addWidget(self.btn_qf_refresh)
+        right.addLayout(qf_bar)
 
         filter_bar = QHBoxLayout()
         filter_bar.setSpacing(4)
@@ -4446,6 +4750,9 @@ class MainWindow(QMainWindow):
             "auto_threads": self.chk_auto_threads.isChecked(),
             "threads": self.spin_threads.value(),
             "bandwidth_mb_s": int(self._bandwidth_mb_s),
+            "quick_fetch_task": str(self.cmb_qf_task.currentData() or ""),
+            "quick_fetch_statuses": self.btn_qf_status.selected_values(),
+            "quick_fetch_assignees": self.btn_qf_assignee.selected_values(),
         }
 
     def _apply_profile(self, prof: profile_manager.ProjectProfile):
@@ -4491,6 +4798,15 @@ class MainWindow(QMainWindow):
         self.chk_auto_threads.setChecked(bool(prof.auto_threads))
         self.spin_threads.setValue(max(1, min(16, int(prof.threads or MAX_WORKERS))))
         self._bandwidth_mb_s = float(prof.bandwidth_mb_s or 0.0)
+        if hasattr(self, "cmb_qf_task"):
+            idx_qft = self.cmb_qf_task.findData(str(prof.quick_fetch_task or ""))
+            if idx_qft >= 0:
+                self.cmb_qf_task.setCurrentIndex(idx_qft)
+            elif prof.quick_fetch_task:
+                self.cmb_qf_task.addItem(prof.quick_fetch_task, prof.quick_fetch_task)
+                self.cmb_qf_task.setCurrentIndex(self.cmb_qf_task.count() - 1)
+            self.btn_qf_status.set_selected_values(prof.quick_fetch_statuses or [])
+            self.btn_qf_assignee.set_selected_values(prof.quick_fetch_assignees or [])
         if prof.kitsu_project_id:
             self._kitsu_project_id = prof.kitsu_project_id
             self._kitsu_config["project_id"] = prof.kitsu_project_id
@@ -4584,8 +4900,11 @@ class MainWindow(QMainWindow):
             self._auto_switch_profile_for_project(chosen_pid, str(self._kitsu_config.get("project_name") or ""))
         if dlg.project_task_types or dlg.project_task_statuses:
             self._populate_kitsu_publish_targets(dlg.project_task_types, dlg.project_task_statuses)
+            self._populate_quick_fetch_choices(dlg.project_task_types, dlg.project_task_statuses, [])
         self._update_kitsu_badge()
         self.save_session()
+        if self._kitsu_client.access_token and (self._kitsu_project_id or self._kitsu_config.get("project_id")):
+            self._refresh_quick_fetch_meta()
 
     def _on_kitsu_import(self, records: list, replace: bool, project_name: str, project_id: str = ""):
         self._save_current_project_preset()
@@ -5785,6 +6104,154 @@ class MainWindow(QMainWindow):
         self._kitsu_pub_workers.append(worker)
         worker.start()
 
+    def _populate_quick_fetch_choices(self, task_types: list, statuses: list, persons: list):
+        if not hasattr(self, "cmb_qf_task"):
+            return
+        cur_task = str(self.cmb_qf_task.currentData() or "")
+        tt_names = []
+        for tt in (task_types or []):
+            name = str(tt.get("name") if isinstance(tt, dict) else tt).strip()
+            if name and name not in tt_names:
+                tt_names.append(name)
+        if tt_names:
+            self.cmb_qf_task.blockSignals(True)
+            self.cmb_qf_task.clear()
+            self.cmb_qf_task.addItem("Any Task", "")
+            for name in tt_names:
+                self.cmb_qf_task.addItem(name, name)
+            idx = self.cmb_qf_task.findData(cur_task)
+            if idx >= 0:
+                self.cmb_qf_task.setCurrentIndex(idx)
+            elif cur_task:
+                self.cmb_qf_task.addItem(cur_task, cur_task)
+                self.cmb_qf_task.setCurrentIndex(self.cmb_qf_task.count() - 1)
+            self.cmb_qf_task.blockSignals(False)
+
+        st_names = []
+        for st in (statuses or []):
+            name = str(st.get("short_name") or st.get("name") if isinstance(st, dict) else st).strip()
+            if isinstance(st, dict) and st.get("name"):
+                name = str(st.get("name")).strip()
+            if name and name not in st_names:
+                st_names.append(name)
+        if st_names:
+            prev_st = self.btn_qf_status.selected_values()
+            self.btn_qf_status.set_items([(s, s) for s in st_names])
+            self.btn_qf_status.set_selected_values(prev_st)
+
+        person_names = []
+        for p in (persons or []):
+            if not isinstance(p, dict):
+                continue
+            pname = str(p.get("full_name") or f"{p.get('first_name', '')} {p.get('last_name', '')}".strip()).strip()
+            if pname and pname not in person_names:
+                person_names.append(pname)
+        if person_names:
+            prev_as = self.btn_qf_assignee.selected_values()
+            items = [("Assigned to Me", "__ME__"), ("Unassigned", "__NONE__")]
+            items.extend((pn, pn) for pn in sorted(person_names, key=str.lower))
+            self.btn_qf_assignee.set_items(items)
+            self.btn_qf_assignee.set_selected_values(prev_as)
+
+    def _set_quick_fetch_busy(self, busy: bool):
+        if hasattr(self, "btn_qf_fetch"):
+            self.btn_qf_fetch.setEnabled(not busy)
+            self.btn_qf_add.setEnabled(not busy)
+            self.btn_qf_refresh.setEnabled(not busy)
+
+    def _ensure_kitsu_ready(self) -> str:
+        if not self._kitsu_client.access_token:
+            self._apply_kitsu_docker_sso()
+            self._update_kitsu_badge()
+        if not self._kitsu_client.access_token:
+            QMessageBox.information(self, APP_NAME, "Connect to Kitsu first (click KITSU...).")
+            return ""
+        pid = self._kitsu_project_id or str(self._kitsu_config.get("project_id") or "")
+        if not pid:
+            QMessageBox.information(self, APP_NAME, "Select a Kitsu project first (click KITSU... or choose a Profile).")
+            return ""
+        return pid
+
+    def _refresh_quick_fetch_meta(self):
+        if not self._kitsu_client.access_token:
+            self._apply_kitsu_docker_sso()
+            self._update_kitsu_badge()
+        pid = self._kitsu_project_id or str(self._kitsu_config.get("project_id") or "")
+        if not (self._kitsu_client.access_token and pid):
+            return
+        if self._quick_fetch_worker is not None and self._quick_fetch_worker.isRunning():
+            return
+        self._set_quick_fetch_busy(True)
+        w = KitsuQuickFetchWorker(self._kitsu_client, pid, meta_only=True)
+        w.meta_ready.connect(self._on_quick_fetch_meta_done)
+        w.failed.connect(self._on_quick_fetch_failed)
+        self._quick_fetch_worker = w
+        w.start()
+
+    def _on_quick_fetch_meta_done(self, task_types: list, statuses: list, persons: list):
+        self._set_quick_fetch_busy(False)
+        self._populate_quick_fetch_choices(task_types, statuses, persons)
+        tt_names = [str(tt.get("name") or "") for tt in task_types if isinstance(tt, dict) and tt.get("name")]
+        st_names = [str(st.get("name") or "") for st in statuses if isinstance(st, dict) and st.get("name")]
+        if tt_names or st_names:
+            self._populate_kitsu_publish_targets(tt_names, st_names)
+
+    def quick_fetch_shots(self, replace: bool = True):
+        if self._busy():
+            self.log("Wait for the current scan or copy to finish before fetching from Kitsu.")
+            return
+        pid = self._ensure_kitsu_ready()
+        if not pid:
+            return
+        if self._quick_fetch_worker is not None and self._quick_fetch_worker.isRunning():
+            return
+        self._set_quick_fetch_busy(True)
+        self.log("Quick-fetching shots from Kitsu...")
+        w = KitsuQuickFetchWorker(self._kitsu_client, pid, meta_only=False, replace=replace)
+        w.shots_ready.connect(self._on_quick_fetch_done)
+        w.failed.connect(self._on_quick_fetch_failed)
+        self._quick_fetch_worker = w
+        w.start()
+
+    def _on_quick_fetch_done(self, records: list, task_types: list, statuses: list, persons: list, replace: bool):
+        self._set_quick_fetch_busy(False)
+        self._populate_quick_fetch_choices(task_types, statuses, persons)
+        task_col = str(self.cmb_qf_task.currentData() or "")
+        sel_statuses = set(self.btn_qf_status.selected_values())
+        sel_assignees = set(self.btn_qf_assignee.selected_values())
+        user = self._kitsu_client.user or {}
+        me_id = str(user.get("id") or "")
+        me_name = str(user.get("full_name") or "")
+
+        filtered = filter_kitsu_quick_records(
+            records,
+            task_col=task_col,
+            statuses=sel_statuses,
+            assignees=sel_assignees,
+            me_id=me_id,
+            me_name=me_name,
+        )
+        if not filtered:
+            self.log("Quick Fetch: 0 shots matched the selected filters (list unchanged).", C_ORANGE)
+            return
+        new_shots = shots_from_kitsu(filtered)
+        pref = task_col or "Compositing"
+        by_id = {str(r.get("id") or ""): r for r in filtered if r.get("id")}
+        for s in new_shots:
+            rec = by_id.get(s.kitsu_id)
+            if rec:
+                s.kitsu_summary = format_kitsu_task_summary(rec.get("tasks") or {}, preferred_task=pref)
+        prj_name = str(self._kitsu_config.get("project_name") or "Kitsu")
+        self._apply_loaded_shots(
+            new_shots,
+            replace=replace,
+            source_desc=f"Quick Fetch ({prj_name}: {len(filtered)} matched)",
+        )
+
+    def _on_quick_fetch_failed(self, err: str):
+        self._set_quick_fetch_busy(False)
+        self.log(f"Quick Fetch failed: {err}", C_ORANGE)
+
     def sync_kitsu_shots(self):
         if not self._kitsu_client.access_token:
             QMessageBox.information(self, APP_NAME, "Connect to Kitsu first (click KITSU...).")
@@ -5980,6 +6447,9 @@ class MainWindow(QMainWindow):
             "kitsu_project_id": self._kitsu_project_id,
             "project_presets": self._project_presets,
             "profiles": self._profile_mgr.export_state(),
+            "quick_fetch_task": str(self.cmb_qf_task.currentData() or "") if hasattr(self, "cmb_qf_task") else "",
+            "quick_fetch_statuses": self.btn_qf_status.selected_values() if hasattr(self, "btn_qf_status") else [],
+            "quick_fetch_assignees": self.btn_qf_assignee.selected_values() if hasattr(self, "btn_qf_assignee") else [],
             "gemini_api_key": self._gemini_api_key,
             "shots": [
                 {"name": s.name, "frames": s.frames, "seq": s.seq, "state": s.state,
@@ -6160,6 +6630,17 @@ class MainWindow(QMainWindow):
             self._kitsu_project_id = str(data.get("kitsu_project_id") or self._kitsu_config.get("project_id") or "")
         elif self._profile_mgr.find_by_project_id(self._kitsu_project_id):
             self._auto_switch_profile_for_project(self._kitsu_project_id, "")
+        if hasattr(self, "cmb_qf_task"):
+            qf_task = str(data.get("quick_fetch_task") or "")
+            if qf_task:
+                idx_qt = self.cmb_qf_task.findData(qf_task)
+                if idx_qt >= 0:
+                    self.cmb_qf_task.setCurrentIndex(idx_qt)
+                else:
+                    self.cmb_qf_task.addItem(qf_task, qf_task)
+                    self.cmb_qf_task.setCurrentIndex(self.cmb_qf_task.count() - 1)
+            self.btn_qf_status.set_selected_values(data.get("quick_fetch_statuses") or [])
+            self.btn_qf_assignee.set_selected_values(data.get("quick_fetch_assignees") or [])
         self._update_kitsu_badge()
         self.refresh_tree()
         self._update_previews()

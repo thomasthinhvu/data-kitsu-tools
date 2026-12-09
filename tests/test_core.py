@@ -121,6 +121,7 @@ def run_tests():
     test_scan_does_not_auto_add_unrelated_shots()
     test_no_mainwindow_method_attr_collisions()
     test_tree_context_menu_no_error()
+    test_quick_fetch_filters_and_ui()
     print("ALL CORE TESTS PASSED")
 
 
@@ -165,6 +166,93 @@ def test_tree_context_menu_no_error():
             win.on_tree_context_menu(QPoint(5, 500))
             assert any("Paste" in t for t in captured), captured
             print("tree context menu regression test passed")
+        finally:
+            win.close()
+            win.deleteLater()
+            _app.processEvents()
+
+
+def test_quick_fetch_filters_and_ui():
+    import os
+    from unittest import mock
+    from PySide6.QtWidgets import QApplication
+    import profile_manager
+
+    r1 = {
+        "id": "sh1",
+        "name": "HHCC_SC01_010",
+        "sequence": "SC01",
+        "frames": 48,
+        "assignees": ["Alice", "Bob"],
+        "assignee_ids": ["u_alice", "u_bob"],
+        "tasks": {
+            "Prepare": {"status": "Approved", "status_short": "App", "assignees": ["Bob"], "assignee_ids": ["u_bob"]},
+            "Compositing": {"status": "WIP", "status_short": "WIP", "assignees": ["Alice"], "assignee_ids": ["u_alice"]},
+        },
+    }
+    r2 = {
+        "id": "sh2",
+        "name": "HHCC_SC01_020",
+        "sequence": "SC01",
+        "frames": 36,
+        "assignees": ["Bob"],
+        "assignee_ids": ["u_bob"],
+        "tasks": {
+            "Prepare": {"status": "WIP", "status_short": "WIP", "assignees": ["Bob"], "assignee_ids": ["u_bob"]},
+            "Compositing": {"status": "ĐợiCheck", "status_short": "WFA", "assignees": [], "assignee_ids": []},
+        },
+    }
+    recs = [r1, r2]
+
+    # Scoped to Compositing + WIP + Alice -> only r1
+    got = dkt.filter_kitsu_quick_records(recs, task_col="Compositing", statuses={"wip"}, assignees={"__ME__"}, me_id="u_alice")
+    assert [r["id"] for r in got] == ["sh1"], got
+
+    # Scoped to Compositing + Bob -> empty (Bob is only on Prepare in r1 and r2)
+    got_bob_comp = dkt.filter_kitsu_quick_records(recs, task_col="Compositing", assignees={"Bob"})
+    assert got_bob_comp == [], got_bob_comp
+
+    # Scoped to Compositing + Unassigned -> r2
+    got_un = dkt.filter_kitsu_quick_records(recs, task_col="Compositing", assignees={"__NONE__"})
+    assert [r["id"] for r in got_un] == ["sh2"], got_un
+
+    # Any Task + status WFA (short_name) -> r2
+    got_wfa = dkt.filter_kitsu_quick_records(recs, task_col="", statuses={"wfa"})
+    assert [r["id"] for r in got_wfa] == ["sh2"], got_wfa
+
+    summary = dkt.format_kitsu_task_summary(r1["tasks"], preferred_task="Compositing")
+    assert summary.startswith("Compos:WIP"), summary
+    shots = dkt.shots_from_kitsu([r1])
+    assert len(shots) == 1 and shots[0].kitsu_id == "sh1" and shots[0].kitsu_summary, shots
+
+    pm = profile_manager.ProfileManager()
+    prof = pm.create("ProjA", {"quick_fetch_task": "Compositing", "quick_fetch_statuses": ["WIP"], "quick_fetch_assignees": ["__ME__"]})
+    assert prof.quick_fetch_task == "Compositing" and prof.quick_fetch_statuses == ["WIP"]
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+    with mock.patch.object(dkt.MainWindow, "restore_session", return_value=False), \
+         mock.patch.object(dkt.MainWindow, "save_session", return_value=None), \
+         mock.patch.object(dkt.MainWindow, "_apply_kitsu_docker_sso", return_value=False), \
+         mock.patch.object(dkt.MainWindow, "_start_ipc_server", return_value=None), \
+         mock.patch.object(dkt.QTimer, "start", return_value=None):
+        win = dkt.MainWindow()
+        try:
+            win._kitsu_client.user = {"id": "u_alice", "full_name": "Alice"}
+            win._kitsu_config["project_name"] = "Demo"
+            win.cmb_qf_task.setCurrentIndex(win.cmb_qf_task.findData("Compositing"))
+            win.btn_qf_status.set_selected_values(["WIP"])
+            win.btn_qf_assignee.set_selected_values(["__ME__"])
+            win._on_quick_fetch_done(
+                recs,
+                [{"name": "Prepare"}, {"name": "Compositing"}],
+                [{"name": "WIP"}, {"name": "ĐợiCheck"}],
+                [{"full_name": "Alice"}, {"full_name": "Bob"}],
+                True,
+            )
+            assert [s.name for s in win.shots] == ["HHCC_SC01_010"], win.shots
+            assert "WIP" in win.shots[0].kitsu_summary
+            print("quick fetch filter & UI test passed")
         finally:
             win.close()
             win.deleteLater()

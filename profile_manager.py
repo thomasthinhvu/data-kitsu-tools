@@ -35,6 +35,9 @@ class ProjectProfile:
     auto_threads: bool = True
     threads: int = 8
     bandwidth_mb_s: int = 0
+    quick_fetch_task: str = ""
+    quick_fetch_statuses: list[str] = field(default_factory=list)
+    quick_fetch_assignees: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ProjectProfile:
