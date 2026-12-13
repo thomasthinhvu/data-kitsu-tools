@@ -88,6 +88,11 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-13]
+  - **Version 2.11:**
+    - **Silent MP4/JPG Publish (No CMD Window Flash):** added `_silent_subprocess_kwargs()` (`CREATE_NO_WINDOW`, `STARTF_USESHOWWINDOW` + `SW_HIDE`, and `stdin=DEVNULL`) in `shot_import.py` across `ffmpeg` preview encoding, frame-1 JPG capture, and OCR subprocess calls.
+    - **In-App MP4 Publish Logging:** added `log_cb` diagnostics in `render_preview_mp4()` / `capture_first_frame_jpg()` and wired `KitsuPublishWorker.progress` to `MainWindow.log()` so queued publishes, silent encode timing/KB size, burn-in fallbacks, JPG fallbacks, and ffmpeg errors are logged directly in the app Log Panel (`run_logs/app.log`).
+
 - [26-12-07]
   - **Version 2.8.1:**
     - **Sunken Inputs & Live Global Theme Sync:** recessed `bg_input` (`#111216`) styling for `COPY FROM`, `PASTE TO`, `Filter shots...`, and all input fields; fixed `QLabel`/`QCheckBox` transparent background inside `QGroupBox`; attached `QFileSystemWatcher` on `~/.kitsu_docker/shared_theme.json` for live color updates from `KITSU DOCKER`.

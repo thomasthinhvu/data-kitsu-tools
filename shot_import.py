@@ -16,6 +16,7 @@ import shutil
 import statistics
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -80,7 +81,28 @@ def _find_ffmpeg() -> str | None:
     return None
 
 
-def capture_first_frame_jpg(files: list[Path], out_path: Path) -> Path | None:
+def _silent_subprocess_kwargs() -> dict:
+    """Return subprocess.run kwargs that hide console windows on Windows."""
+    kwargs: dict = {"stdin": subprocess.DEVNULL}
+    if os.name == "nt":
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        kwargs["startupinfo"] = si
+    return kwargs
+
+
+def _stderr_tail(raw: bytes | str | None, max_chars: int = 240) -> str:
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    tail = " | ".join(lines[-2:]) if lines else ""
+    return tail[:max_chars]
+
+
+def capture_first_frame_jpg(files: list[Path], out_path: Path, log_cb=None) -> Path | None:
     """Convert the first frame of *files* to a JPEG at *out_path*."""
     if not files:
         return None
@@ -102,6 +124,8 @@ def capture_first_frame_jpg(files: list[Path], out_path: Path) -> Path | None:
 
     ffmpeg = _find_ffmpeg()
     if not ffmpeg:
+        if log_cb:
+            log_cb("Frame-1 JPG skipped: ffmpeg not found.")
         return None
 
     cmd = [ffmpeg, "-y", "-loglevel", "error"]
@@ -109,11 +133,15 @@ def capture_first_frame_jpg(files: list[Path], out_path: Path) -> Path | None:
         cmd += ["-apply_trc", "iec61966_2_1"]
     cmd += ["-i", str(first), "-vframes", "1", "-vf", "scale='min(1920,iw)':-2", "-q:v", "3", str(out_path)]
     try:
-        res = subprocess.run(cmd, capture_output=True, timeout=20, check=False)
+        res = subprocess.run(cmd, capture_output=True, timeout=20, check=False, **_silent_subprocess_kwargs())
         if res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
             return out_path
-    except (OSError, subprocess.SubprocessError):
-        pass
+        if log_cb:
+            detail = _stderr_tail(res.stderr) or f"exit={res.returncode}"
+            log_cb(f"Frame-1 JPG ffmpeg failed: {detail}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        if log_cb:
+            log_cb(f"Frame-1 JPG error: {exc}")
     return None
 
 
@@ -142,12 +170,18 @@ def render_preview_mp4(
     out_path: Path,
     fps: float = 24.0,
     burn_in_text: str = "",
+    log_cb=None,
 ) -> Path | None:
     """Encode an image sequence or movie into a lightweight H.264 MP4 preview for Kitsu."""
+    def _emit(msg: str):
+        if log_cb:
+            log_cb(msg)
+
     if not files:
         return None
     ffmpeg = _find_ffmpeg()
     if not ffmpeg:
+        _emit("MP4 preview skipped: ffmpeg not found on PATH.")
         return None
 
     candidates = sorted((Path(f) for f in files if Path(f).is_file()), key=lambda p: p.name.lower())
@@ -160,8 +194,11 @@ def render_preview_mp4(
     if burn_in_text.strip():
         vf_candidates.append("scale='min(1280,iw)':-2")
 
+    t0 = time.monotonic()
+
     if first_ext in (".mov", ".mp4", ".m4v", ".avi", ".mkv"):
-        for vf in vf_candidates:
+        _emit(f"Encoding MP4 preview silently from {candidates[0].name}...")
+        for idx_vf, vf in enumerate(vf_candidates):
             cmd = [
                 ffmpeg, "-y", "-loglevel", "error",
                 "-i", str(candidates[0]),
@@ -172,11 +209,17 @@ def render_preview_mp4(
                 str(out_path),
             ]
             try:
-                res = subprocess.run(cmd, capture_output=True, timeout=90, check=False)
+                res = subprocess.run(
+                    cmd, capture_output=True, timeout=90, check=False, **_silent_subprocess_kwargs()
+                )
                 if res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
+                    _emit(f"MP4 preview ready ({out_path.stat().st_size / 1024:.0f} KB in {time.monotonic() - t0:.1f}s).")
                     return out_path
-            except (OSError, subprocess.SubprocessError):
-                pass
+                _emit(f"ffmpeg failed (rc={res.returncode}): {_stderr_tail(res.stderr) or 'no details'}")
+                if idx_vf + 1 < len(vf_candidates):
+                    _emit("Retrying MP4 encode without burn-in slate...")
+            except (OSError, subprocess.SubprocessError) as exc:
+                _emit(f"MP4 encode error: {exc}")
         return None
 
     img_exts = {".exr", ".dpx", ".png", ".jpg", ".jpeg", ".tif", ".tiff"}
@@ -186,6 +229,7 @@ def render_preview_mp4(
 
     dur = 1.0 / max(1.0, float(fps))
     concat_file = out_path.with_suffix(".concat.txt")
+    _emit(f"Encoding MP4 preview silently ({len(seq_files)} frame(s) @ {fps:g} fps)...")
     try:
         lines = []
         for p in seq_files:
@@ -197,7 +241,7 @@ def render_preview_mp4(
         lines.append(f"file '{escaped_last}'")
         concat_file.write_text("\n".join(lines), encoding="utf-8")
 
-        for vf in vf_candidates:
+        for idx_vf, vf in enumerate(vf_candidates):
             cmd = [ffmpeg, "-y", "-loglevel", "error"]
             if first_ext == ".exr":
                 cmd += ["-apply_trc", "iec61966_2_1"]
@@ -210,11 +254,17 @@ def render_preview_mp4(
                 "-movflags", "+faststart",
                 str(out_path),
             ]
-            res = subprocess.run(cmd, capture_output=True, timeout=120, check=False)
+            res = subprocess.run(
+                cmd, capture_output=True, timeout=120, check=False, **_silent_subprocess_kwargs()
+            )
             if res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
+                _emit(f"MP4 preview ready ({out_path.stat().st_size / 1024:.0f} KB in {time.monotonic() - t0:.1f}s).")
                 return out_path
-    except (OSError, subprocess.SubprocessError):
-        pass
+            _emit(f"ffmpeg failed (rc={res.returncode}): {_stderr_tail(res.stderr) or 'no details'}")
+            if idx_vf + 1 < len(vf_candidates):
+                _emit("Retrying MP4 encode without burn-in slate...")
+    except (OSError, subprocess.SubprocessError) as exc:
+        _emit(f"MP4 encode error: {exc}")
     finally:
         try:
             if concat_file.exists():
@@ -803,6 +853,7 @@ def extract_ocr_data_from_image(path: Path, gemini_api_key: str = "") -> tuple[s
                 env=env,
                 timeout=30,
                 check=False,
+                **_silent_subprocess_kwargs(),
             )
             if proc.returncode == 0:
                 raw = (proc.stdout or "").strip()
@@ -824,6 +875,7 @@ def extract_ocr_data_from_image(path: Path, gemini_api_key: str = "") -> tuple[s
             encoding="utf-8",
             timeout=30,
             check=False,
+            **_silent_subprocess_kwargs(),
         )
         if proc.returncode == 0:
             txt = proc.stdout or ""

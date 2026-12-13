@@ -96,6 +96,11 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-13]
+  - **Version 2.11:**
+    - **Chạy ngầm Publish MP4/JPG không bật cửa sổ CMD:** bổ sung `_silent_subprocess_kwargs()` (`CREATE_NO_WINDOW`, `STARTF_USESHOWWINDOW` + `SW_HIDE`, và `stdin=DEVNULL`) trong `shot_import.py` cho toàn bộ lệnh `ffmpeg` render preview MP4, chụp JPG frame 1 và OCR.
+    - **Ghi log quá trình Publish MP4 ngay trong app:** thêm callback `log_cb` trong `render_preview_mp4()` / `capture_first_frame_jpg()` và nối `KitsuPublishWorker.progress` vào `MainWindow.log()` để ghi nhận chi tiết lúc xếp hàng, dung lượng KB / thời gian encode MP4, fallback JPG và lỗi `ffmpeg` vào bảng Log của app (`run_logs/app.log`).
+
 - [26-12-07]
   - **Version 2.8.1:**
     - **Ô nhập màu chìm & Đồng bộ màu Live:** chuyển `COPY FROM`, `PASTE TO`, `Filter shots...` và các ô nhập sang nền chìm (`#111216`); sửa nền trong suốt cho `QLabel`/`QCheckBox` trong `QGroupBox`; gắn `QFileSystemWatcher` theo dõi `~/.kitsu_docker/shared_theme.json` để đổi màu live từ `KITSU DOCKER`.

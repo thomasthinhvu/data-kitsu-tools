@@ -203,6 +203,55 @@ def test_profile_manager_and_kitsu_helpers(tmp: Path):
     print("  [PASS] profile_manager, Smart Dept Match, duplicate helper, and KitsuClient comments/update")
 
 
+def test_silent_mp4_publish_and_logging(tmp: Path):
+    import os
+    import subprocess
+    from unittest import mock
+    import shot_import
+
+    kw = shot_import._silent_subprocess_kwargs()
+    assert kw.get("stdin") == subprocess.DEVNULL, kw
+    if os.name == "nt":
+        assert kw.get("creationflags") == getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000), kw
+        si = kw.get("startupinfo")
+        assert si is not None and (si.dwFlags & subprocess.STARTF_USESHOWWINDOW) != 0
+
+    src_dir = tmp / "mp4_src"
+    src_dir.mkdir(parents=True)
+    frame = src_dir / "shot_0001.exr"
+    frame.write_bytes(b"exr")
+    out_mp4 = tmp / "preview.mp4"
+    logs: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        assert kwargs.get("stdin") == subprocess.DEVNULL
+        if os.name == "nt":
+            assert kwargs.get("creationflags") == getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            assert kwargs.get("startupinfo") is not None
+        out_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    with mock.patch.object(shot_import, "_find_ffmpeg", return_value="ffmpeg"), \
+         mock.patch("subprocess.run", side_effect=fake_run):
+        res = shot_import.render_preview_mp4([frame], out_mp4, fps=24.0, log_cb=logs.append)
+        assert res == out_mp4
+        assert any("Encoding MP4 preview silently" in m for m in logs), logs
+        assert any("MP4 preview ready" in m for m in logs), logs
+
+    fail_logs: list[str] = []
+    out_fail = tmp / "preview_fail.mp4"
+
+    def fake_fail(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, b"", b"codec error")
+
+    with mock.patch.object(shot_import, "_find_ffmpeg", return_value="ffmpeg"), \
+         mock.patch("subprocess.run", side_effect=fake_fail):
+        res_fail = shot_import.render_preview_mp4([frame], out_fail, fps=24.0, log_cb=fail_logs.append)
+        assert res_fail is None
+        assert any("codec error" in m for m in fail_logs), fail_logs
+    print("  [PASS] silent MP4 subprocess flags & in-app ffmpeg logging")
+
+
 def run_all():
     tmp = Path(tempfile.mkdtemp(prefix="dkt_mythic_"))
     try:
@@ -214,6 +263,7 @@ def run_all():
         test_openrv_bridge(tmp)
         test_bandwidth_throttler(tmp)
         test_profile_manager_and_kitsu_helpers(tmp)
+        test_silent_mp4_publish_and_logging(tmp)
         print("ALL MYTHIC FEATURE TESTS PASSED")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

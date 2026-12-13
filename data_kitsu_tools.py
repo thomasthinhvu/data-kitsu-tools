@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.10"
+APP_VERSION = "2.11"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -3208,6 +3208,7 @@ class KitsuSyncWorker(QThread):
 class KitsuPublishWorker(QThread):
     """Update a shot's Kitsu task status + post path, frame-1 JPG & optional MP4 preview."""
 
+    progress = Signal(str, str)  # log_message, color
     done = Signal(str, str)     # shot_name, log_message
     failed = Signal(str, str)   # shot_name, error_message
 
@@ -3235,6 +3236,9 @@ class KitsuPublishWorker(QThread):
         self.upload_mp4 = upload_mp4
         self.burn_in_slate = burn_in_slate
         self.extra_targets = list(extra_targets or [])
+
+    def _log(self, msg: str, color: str = ""):
+        self.progress.emit(f"[Kitsu {self.shot.name}] {msg}", color)
 
     def run(self):
         try:
@@ -3285,16 +3289,20 @@ class KitsuPublishWorker(QThread):
                         self.source_files,
                         td_path / f"{self.shot.name}_preview.mp4",
                         burn_in_text=slate,
+                        log_cb=self._log,
                     )
                     if preview_file:
                         preview_kind = "MP4 revision"
+                    else:
+                        self._log("MP4 preview unavailable, falling back to frame-1 JPG...", C_ORANGE)
                 if preview_file is None:
                     preview_file = shot_import.capture_first_frame_jpg(
-                        self.source_files, td_path / f"{self.shot.name}_frame1.jpg"
+                        self.source_files, td_path / f"{self.shot.name}_frame1.jpg", log_cb=self._log
                     )
                     if preview_file:
                         preview_kind = "JPG revision"
 
+                self._log(f"Publishing {preview_kind or 'comment'} to {self.task_type_name} -> {self.status_name}...")
                 self.client.update_shot_task_on_publish(
                     project_id=self.project_id,
                     shot_id=shot_id,
@@ -6095,6 +6103,7 @@ class MainWindow(QMainWindow):
             burn_in_slate=self.chk_kitsu_burnin.isChecked(),
             extra_targets=extra_targets,
         )
+        worker.progress.connect(lambda msg, col: self.log(msg, col or None))
         worker.done.connect(lambda _name, msg: self.log(msg))
         worker.failed.connect(lambda _name, msg: self.log(msg, C_ORANGE))
         worker.finished.connect(
@@ -6102,6 +6111,10 @@ class MainWindow(QMainWindow):
             if w in self._kitsu_pub_workers else None
         )
         self._kitsu_pub_workers.append(worker)
+        self.log(
+            f"[Kitsu {shot.name}] Queued publish update "
+            f"({primary_task} -> {primary_status}, mp4={'on' if self.chk_kitsu_mp4.isChecked() else 'off'})."
+        )
         worker.start()
 
     def _populate_quick_fetch_choices(self, task_types: list, statuses: list, persons: list):
