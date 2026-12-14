@@ -6748,7 +6748,7 @@ class MainWindow(QMainWindow):
         sock.disconnectFromHost()
 
     def add_external_shots(self, records: list):
-        """Append or refresh shots sent externally (e.g. from JKrender+ Publish)."""
+        """Append or refresh shots sent externally (e.g. from RENDER+ Publish)."""
         if self._busy():
             self.log("Cannot import external shots while scanning or copying.", C_ORANGE)
             return
@@ -6793,7 +6793,7 @@ class MainWindow(QMainWindow):
         if to_refresh:
             self.refresh_shots_status(to_refresh)
         if new_shots:
-            self._apply_loaded_shots(new_shots, replace=False, source_desc="JKrender+")
+            self._apply_loaded_shots(new_shots, replace=False, source_desc="RENDER+")
 
         if self.isMinimized():
             self.showNormal()

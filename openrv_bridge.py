@@ -16,7 +16,7 @@ _SEQ_FRAME_RE = re.compile(r"^(.*?)(\d+)(\.[^.]+)$")
 
 
 def _jkrender_saved_openrv() -> str:
-    """Read saved OpenRV path from JKrender+ settings if available."""
+    """Read saved OpenRV path from RENDER+ settings if available."""
     for base in (
         Path.home() / ".jkrender_settings.json",
         Path(os.environ.get("APPDATA", "")) / "JKrender" / "settings.json",

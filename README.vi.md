@@ -97,6 +97,7 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-14]
+  - **Version 2.13:** Cập nhật tên nguồn shot từ `JKrender+` sang `RENDER+` trong `data_kitsu_tools.py` và `openrv_bridge.py`.
   - **Version 2.12:**
     - **Nâng cấp nhận diện Node Write từ Nuke (`Ctrl+V`, kéo thả text, file `.nk`):** `parse_nuke_write_shots()` tự tách tên shot, `version` (`v02`), `seq` (`R4_SC14`) và `dept` (`comp`/`prep`) từ các node `Write`/`AutoWrite`/`DeepWrite`/`SmartWrite` (kèm fallback `fileName` của Prism); sửa lỗi `paste_from_clipboard()` không nhận `Ctrl+V` khi focus đang ở `log_view` (read-only) hoặc ô tìm kiếm; hiển thị ngay `hint_version` ở cột `VERSION` trước khi bấm `SCAN`.
 
