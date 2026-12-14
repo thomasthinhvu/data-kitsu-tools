@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "Data Kitsu Tools"
-APP_VERSION = "2.11"
+APP_VERSION = "2.12"
 WINDOWS_PATH_LIMIT = 250        # warn above this destination path length (Windows MAX_PATH is 260)
 PATH_HISTORY_MAX = 10          # recent COPY FROM / PASTE TO paths kept (shared)
 WALLET_BSC = "0x5517244f04a4b769224f1489cd41d3b70171161d"
@@ -165,6 +165,7 @@ class Shot:
     kitsu_id: str = ""              # Kitsu shot ID when imported from Kitsu
     dept: str = ""                  # "" | "prep" | "comp" when split by department
     kitsu_summary: str = ""         # Short Kitsu task status summary (e.g. Comp:ĐợiCheck)
+    hint_version: str = ""          # Version hint (e.g. from pasted Nuke Write node) before SCAN
 
 
 def frames_text(frames) -> str:
@@ -1277,7 +1278,8 @@ class ShotTree(QTreeWidget):
         super().keyPressEvent(event)
 
     def dragEnterEvent(self, event):
-        if local_paths(event.mimeData()):
+        md = event.mimeData()
+        if local_paths(md) or (md.hasText() and not md.hasUrls()):
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -1285,8 +1287,14 @@ class ShotTree(QTreeWidget):
     dragMoveEvent = dragEnterEvent
 
     def dropEvent(self, event):
-        self.dropped.emit(local_paths(event.mimeData()))
-        event.acceptProposedAction()
+        md = event.mimeData()
+        paths = local_paths(md)
+        if paths:
+            self.dropped.emit(paths)
+            event.acceptProposedAction()
+        elif md.hasText():
+            self.dropped.emit([md.text()])
+            event.acceptProposedAction()
 
 
 # ----------------------------------------------------------------------------
@@ -4486,6 +4494,13 @@ class MainWindow(QMainWindow):
                 )
                 self._import_from_table_or_text(rows, text, replace=replace, source_desc=path.name)
                 return
+            if ext == ".nk":
+                nk_text = path.read_text(encoding="utf-8", errors="replace")
+                nuke_recs = shot_import.parse_nuke_write_shots(nk_text)
+                if not nuke_recs:
+                    raise ValueError("No Write node output path found in .nk script.")
+                self._import_nuke_write_records(nuke_recs, source_desc=path.name)
+                return
             raise ValueError(f"Unsupported file type: {ext}")
         except Exception as exc:
             QMessageBox.critical(self, APP_NAME, f"Could not read {path.name}:\n{exc}")
@@ -4519,9 +4534,12 @@ class MainWindow(QMainWindow):
             return
 
         if not from_tree and isinstance(focus, (QLineEdit, QPlainTextEdit, QSpinBox)):
-            if hasattr(focus, "paste"):
-                focus.paste()
-            return
+            is_ro = bool(getattr(focus, "isReadOnly", lambda: False)())
+            clip_txt = mime.text() if mime.hasText() else ""
+            if not is_ro and not shot_import.parse_nuke_write_shots(clip_txt):
+                if hasattr(focus, "paste"):
+                    focus.paste()
+                return
 
         if mime.hasUrls():
             paths = [Path(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
@@ -4538,36 +4556,7 @@ class MainWindow(QMainWindow):
                 if self._busy():
                     self.log("Cannot import Nuke Write node while scanning or copying.")
                     return
-                existing_by_name = {s.name: i for i, s in enumerate(self.shots)}
-                to_refresh: list[int] = []
-                new_shots = []
-                for rec in nuke_recs:
-                    shot_dir = Path(rec["shot_dir"])
-                    frames = rec.get("frames")
-                    if shot_dir.is_dir():
-                        if not self.copy_edit.text().strip():
-                            self.copy_edit.setText(str(shot_dir.parent))
-                        direct_cnt = len(direct_files(shot_dir, (), True))
-                        if direct_cnt > 0:
-                            frames = direct_cnt
-                        else:
-                            sub_counts = [
-                                len(direct_files(Path(dp) / d, (), True))
-                                for dp, dns, _ in os.walk(shot_dir)
-                                for d in dns
-                                if not is_system_name(d)
-                            ]
-                            best_sub = max(sub_counts, default=0)
-                            frames = best_sub if best_sub > 0 else None
-                    idx = existing_by_name.get(rec["name"])
-                    if idx is not None:
-                        to_refresh.append(idx)
-                    else:
-                        new_shots.append(Shot(name=rec["name"], frames=frames, seq=rec.get("seq", "")))
-                if to_refresh:
-                    self.refresh_shots_status(to_refresh)
-                if new_shots:
-                    self._apply_loaded_shots(new_shots, replace=False, source_desc="Nuke Write Node")
+                self._import_nuke_write_records(nuke_recs, source_desc="Nuke Write Node")
                 return
             tab_rows = [
                 [c.strip() for c in ln.split("\t")]
@@ -4580,6 +4569,58 @@ class MainWindow(QMainWindow):
                 )
             except Exception as exc:
                 QMessageBox.critical(self, APP_NAME, f"Could not parse clipboard text:\n{exc}")
+
+    def _import_nuke_write_records(self, nuke_recs: list[dict], source_desc: str = "Nuke Write Node"):
+        existing_by_name = {s.name: i for i, s in enumerate(self.shots)}
+        to_refresh: list[int] = []
+        new_shots: list[Shot] = []
+        for rec in nuke_recs:
+            shot_dir = Path(rec["shot_dir"])
+            render_dir = Path(rec.get("render_dir") or rec["shot_dir"])
+            frames = rec.get("frames")
+            if render_dir.is_dir():
+                cnt = len(direct_files(render_dir, (), True))
+                if cnt > 0:
+                    frames = cnt
+            if shot_dir.is_dir():
+                if not self.copy_edit.text().strip():
+                    self.copy_edit.setText(str(shot_dir.parent))
+                if frames is None:
+                    direct_cnt = len(direct_files(shot_dir, (), True))
+                    if direct_cnt > 0:
+                        frames = direct_cnt
+                    else:
+                        sub_counts = [
+                            len(direct_files(Path(dp) / d, (), True))
+                            for dp, dns, _ in os.walk(shot_dir)
+                            for d in dns
+                            if not is_system_name(d)
+                        ]
+                        best_sub = max(sub_counts, default=0)
+                        frames = best_sub if best_sub > 0 else None
+            ver_hint = str(rec.get("version") or "")
+            dept = str(rec.get("dept") or "")
+            if ver_hint and dept and dept not in ver_hint.lower():
+                ver_hint = f"{ver_hint}-{dept}"
+            idx = existing_by_name.get(rec["name"])
+            if idx is not None:
+                if ver_hint and not self.shots[idx].hint_version:
+                    self.shots[idx].hint_version = ver_hint
+                to_refresh.append(idx)
+            else:
+                new_shots.append(
+                    Shot(
+                        name=rec["name"],
+                        frames=frames,
+                        seq=rec.get("seq", ""),
+                        dept=dept,
+                        hint_version=ver_hint,
+                    )
+                )
+        if to_refresh:
+            self.refresh_shots_status(to_refresh)
+        if new_shots:
+            self._apply_loaded_shots(new_shots, replace=False, source_desc=source_desc)
 
     def _update_kitsu_badge(self):
         user = self._kitsu_client.user
@@ -4928,6 +4969,16 @@ class MainWindow(QMainWindow):
             return
         known = {s.name for s in self.shots}
         for p in paths:
+            if isinstance(p, str):
+                nuke_recs = shot_import.parse_nuke_write_shots(p)
+                if nuke_recs:
+                    self._import_nuke_write_records(nuke_recs, source_desc="Dropped Nuke Write")
+                else:
+                    try:
+                        self._import_from_table_or_text([], p, replace=False, source_desc="Dropped Text")
+                    except ValueError:
+                        pass
+                continue
             if p.is_dir():
                 if p.name in known:
                     continue
@@ -4948,7 +4999,7 @@ class MainWindow(QMainWindow):
                 self.shots.append(Shot(name=p.name, frames=frames))
                 known.add(p.name)
                 self.log(f"Added shot folder {p.name} ({frames_text(frames)} frames)")
-            elif p.suffix.lower() in (".csv", ".xlsx", ".xlsm", ".xls", ".png", ".jpg", ".jpeg"):
+            elif p.suffix.lower() in (".csv", ".xlsx", ".xlsm", ".xls", ".png", ".jpg", ".jpeg", ".nk"):
                 self.load_import_path(p, replace=False)
         self.refresh_tree()
         self._update_previews()
@@ -5480,7 +5531,7 @@ class MainWindow(QMainWindow):
         item.setText(COL_NO, str(index + 1))
         item.setText(COL_SEQ, shot.seq)
         item.setText(COL_NAME, shot.name)
-        item.setText(COL_VERSION, shot.scan.version_text if shot.scan else "")
+        item.setText(COL_VERSION, shot.scan.version_text if shot.scan else shot.hint_version)
         item.setText(COL_FRAMES, frames_text(shot.frames))
         item.setText(COL_KITSU, shot.kitsu_summary)
         item.setText(COL_STATUS, status_text(shot))

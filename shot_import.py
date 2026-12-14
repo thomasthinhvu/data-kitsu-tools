@@ -491,29 +491,44 @@ def parse_shots_from_text(text: str) -> list[dict]:
     return records
 
 
-_NUKE_WRITE_HINT_RE = re.compile(r"(?m)^\s*(?:Write\s*\{|set\s+cut_paste_input\b|version\s+\d+\.\d+)")
+_NUKE_WRITE_HINT_RE = re.compile(
+    r"(?m)^\s*(?:(?:Deep|Smart|Auto)?Write\w*\s*\{|set\s+cut_paste_input\b|version\s+\d+\.\d+)"
+)
 _NUKE_FILE_KNOB_RE = re.compile(r'^\s*file\s+(?:"([^"]+)"|([^\s{}]+))\s*$', re.MULTILINE)
-_NUKE_VER_DIR_RE = re.compile(r"^v\d+$", re.IGNORECASE)
-_NUKE_VER_SUFFIX_RE = re.compile(r"_v\d+$", re.IGNORECASE)
+_NUKE_FILENAME_KNOB_RE = re.compile(r'^\s*fileName\s+(?:"([^"]+)"|([^\s{}]+))\s*$', re.MULTILINE)
+_NUKE_VER_DIR_RE = re.compile(r"^v(\d+)$", re.IGNORECASE)
+_NUKE_VER_SUFFIX_RE = re.compile(r"_v(\d+)$", re.IGNORECASE)
+_NUKE_VER_ANY_RE = re.compile(r"(?:^|[_-])v(\d+)(?:$|[._-])", re.IGNORECASE)
+_NUKE_SEQ_DIR_RE = re.compile(r"^(?:[A-Za-z0-9]+_)?SC\d+[A-Za-z0-9]*$|^R\d+[_-]SC\d+[A-Za-z0-9]*$", re.IGNORECASE)
 
 
 def parse_nuke_write_shots(text: str) -> list[dict]:
     """Extract shot records from pasted Nuke Write node script text.
 
-    Looks for ``file "..."`` lines inside Nuke script text and derives the shot
-    name from the output folder hierarchy (e.g.
-    ``.../HHCC_TRL_0120/HHCC_TRL_0120_Tom_comp_v06/file.%04d.exr`` ->
-    ``HHCC_TRL_0120``).
+    Looks for ``file "..."`` lines inside Nuke script text (falling back to
+    Prism ``fileName`` when ``file`` is absent/expression) and derives the shot
+    name, version, department, and sequence from the output folder hierarchy
+    (e.g. ``.../R4_SC14/HHCC_SC14_0190/HHCC_SC14_0190_Tom_comp_v02/file.%04d.exr``
+    -> ``HHCC_SC14_0190``, ``version="v02"``, ``seq="R4_SC14"``).
     """
     if not text or not _NUKE_WRITE_HINT_RE.search(text):
         return []
 
+    matches = list(_NUKE_FILE_KNOB_RE.finditer(text))
+    valid_paths: list[str] = []
+    for m in matches:
+        raw = (m.group(1) or m.group(2) or "").strip()
+        if raw and not raw.startswith("[") and raw.lower() != "filenotinpipeline":
+            valid_paths.append(raw)
+    if not valid_paths:
+        for m in _NUKE_FILENAME_KNOB_RE.finditer(text):
+            raw = (m.group(1) or m.group(2) or "").strip()
+            if raw and not raw.startswith("[") and raw.lower() != "filenotinpipeline":
+                valid_paths.append(raw)
+
     records: list[dict] = []
     seen: set[str] = set()
-    for m in _NUKE_FILE_KNOB_RE.finditer(text):
-        raw_path = (m.group(1) or m.group(2) or "").strip()
-        if not raw_path or raw_path.startswith("["):
-            continue
+    for raw_path in valid_paths:
         norm = raw_path.replace("\\", "/")
         p = Path(norm)
         parent = p.parent
@@ -536,11 +551,30 @@ def parse_nuke_write_shots(text: str) -> list[dict]:
         if not shot_name or shot_name in seen or "/" in shot_name or "\\" in shot_name:
             continue
         seen.add(shot_name)
+
+        ver_match = _NUKE_VER_DIR_RE.match(parent_name) or _NUKE_VER_SUFFIX_RE.search(parent_name) or _NUKE_VER_ANY_RE.search(norm)
+        version = f"v{int(ver_match.group(1)):02d}" if ver_match else ""
+
+        seq = ""
+        seq_candidate = shot_dir.parent.name.strip() if shot_dir.parent else ""
+        if seq_candidate and _NUKE_SEQ_DIR_RE.match(seq_candidate):
+            seq = seq_candidate
+
+        dept = ""
+        low_pn = parent_name.lower()
+        if "_prep" in low_pn or "-prep" in low_pn:
+            dept = "prep"
+        elif "_comp" in low_pn or "-comp" in low_pn:
+            dept = "comp"
+
         records.append({
             "name": shot_name,
             "frames": None,
-            "seq": "",
+            "seq": seq,
+            "version": version,
+            "dept": dept,
             "file_path": raw_path,
+            "render_dir": str(parent),
             "shot_dir": str(shot_dir),
         })
     return records

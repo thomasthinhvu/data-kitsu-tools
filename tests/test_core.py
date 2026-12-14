@@ -398,6 +398,26 @@ fileName Y:/_2026/HoangHau/03_Production/Shots/TRAILER/TRL/0120/Renders/2dRender
     assert len(recs2) == 1 and recs2[0]["name"] == "HHCC_SC05_030", recs2
     # Non-nuke text should return []
     assert shot_import.parse_nuke_write_shots("HHCC_SC07_010 24") == []
+
+    # Full AutoWrite1 node with Prism knobs & prevFileName (must pick file, extract v02 + R4_SC14 + comp)
+    nuke_txt3 = '''set cut_paste_input [stack 0]
+version 13.0 v6
+push $cut_paste_input
+Write {
+ channels all
+ file "E:/_2026/F_HHCC/FROM VFX/FILM/R4_SC14/HHCC_SC14_0190/HHCC_SC14_0190_Tom_comp_v02/HHCC_SC14_0190_Tom_comp_v02.%04d.exr"
+ name AutoWrite1
+ addUserKnob {1 fileName l filepath}
+ fileName FileNotInPipeline
+ addUserKnob {26 prevFileName l "previous filepath" T Y:/_2026/HoangHau/03_Production/Shots/R4/SC13/010/Renders/2dRender/Tom-comp/v04/SC13-010_Tom-comp_v04.###.exr}
+}
+# NODE_GRAPH_BUDDY_SMART_PASTE_DATA: {"AutoWrite1": "0:Remove1"}'''
+    recs3 = shot_import.parse_nuke_write_shots(nuke_txt3)
+    assert len(recs3) == 1, recs3
+    assert recs3[0]["name"] == "HHCC_SC14_0190", recs3[0]
+    assert recs3[0]["version"] == "v02", recs3[0]
+    assert recs3[0]["seq"] == "R4_SC14", recs3[0]
+    assert recs3[0]["dept"] == "comp", recs3[0]
     print("nuke write paste test passed")
 
 

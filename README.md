@@ -88,6 +88,10 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-14]
+  - **Version 2.12:**
+    - **Enhanced Nuke Write Node Import (`Ctrl+V`, Drag-and-Drop Text, `.nk` Files):** `parse_nuke_write_shots()` now extracts shot name, `version` (`v02`), `seq` (`R4_SC14`), and `dept` (`comp`/`prep`) from `Write`/`AutoWrite`/`DeepWrite`/`SmartWrite` nodes (with Prism `fileName` fallback); fixed `paste_from_clipboard()` ignoring `Ctrl+V` when focus is on a read-only `log_view` or pasting Nuke script text into a `QLineEdit`; displays `hint_version` immediately in the `VERSION` column before `SCAN`.
+
 - [26-12-13]
   - **Version 2.11:**
     - **Silent MP4/JPG Publish (No CMD Window Flash):** added `_silent_subprocess_kwargs()` (`CREATE_NO_WINDOW`, `STARTF_USESHOWWINDOW` + `SW_HIDE`, and `stdin=DEVNULL`) in `shot_import.py` across `ffmpeg` preview encoding, frame-1 JPG capture, and OCR subprocess calls.
