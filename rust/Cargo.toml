@@ -1,0 +1,44 @@
+[package]
+name = "kitsu-data-tools"
+version = "2.15.0"
+description = "Data Kitsu Tools — VFX Shot Sync, Deep QC, Parallel Copy & Kitsu Publish"
+authors = ["Thomas Thinh Vu"]
+edition = "2021"
+
+[lib]
+name = "kitsu_data_tools_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "DataKitsuTools"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+dirs = "6"
+uuid = { version = "1", features = ["v4"] }
+rayon = "1"
+walkdir = "2"
+crc32fast = "1"
+xxhash-rust = { version = "0.8", features = ["xxh64"] }
+blake2 = "0.10"
+sha2 = "0.10"
+calamine = "0.40"
+encoding_rs = "0.8"
+regex = "1"
+notify = "7"
+rfd = "0.15"
+chrono = "0.4"
+base64 = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

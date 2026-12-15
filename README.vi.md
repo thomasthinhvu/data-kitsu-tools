@@ -96,6 +96,15 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-15]
+  - **Version 2.15:**
+    - **Tối ưu hiệu suất toàn diện bản Rust (`copy_engine.rs`, `scanner.rs`, `kitsu_client.rs`, `media_bridge.rs`, `app.js`):** dùng buffer `4 MB` tái sử dụng theo thread (`IO_BUF`), **Read-Once Write-Twice Mirror** giảm 50% lượt đọc NAS, tạo sẵn thư mục đích 1 lần, **Global Token-Bucket Bandwidth Limiter**, gộp kiểm tra file đích theo batch, dùng trực tiếp Win32 `GetDiskFreeSpaceExW` thay vì spawn PowerShell, gọi API Kitsu song song bằng `tokio::join!`, publish MP4 song song 2 luồng chuẩn màu EXR (`-apply_trc iec61966_2_1`), tối ưu DOM `renderShots()` bằng `DocumentFragment` + `syncRowSelection()`, và thêm **`RUN_RUST_RELEASE.bat`**.
+    - **Tính năng & UI mới trên bản Rust:** làm đậm màu nút **`SCAN`** & **`START`**, hiển thị **% trực tiếp từng dòng shot**, **ETA (`~MM:SS left`)**, nút **`RETRY FAILED (N)`**, **tự tách `prep`/`comp`** + **cảnh báo trùng version `(dup)`** kèm hộp thoại chọn đường dẫn giữ lại, **Native Watch Folder (`notify`)**, **Local TCP IPC Server** (`.ipc_port.json`), tách đầy đủ `dept`/`hint_version` từ node `Write` Nuke, và nút **`EXPORT CSV`** xuất biên bản bàn giao.
+  - **Version 2.14:**
+    - **Port toàn diện sang Rust + Tauri v2 (`rust/`):** Xây dựng bản Rust song song với bản Python với giao diện Score Studio Pro Dark đồng bộ màu live (`~/.kitsu_docker/shared_theme.json`), icon `DATA SYNC` (`#00FFA6`), tiêu đề cụm nằm trên viền khung, tooltip chỉ báo chức năng trên toàn bộ nút và menu, cùng launcher [RUN_RUST_DEV.bat](RUN_RUST_DEV.bat).
+    - **Tích hợp Kitsu đầy đủ (`kitsu_client.rs`):** Tự nhận SSO từ `KITSU DOCKER`, đăng nhập Email/Password/2FA/API Token + tự refresh token, thanh `Quick Fetch`, `Kitsu Browser` 4 cột lọc trực quan (`PREPARE` / `COMPOSITING` / `ASSIGNATIONS` / `OTHER COLUMNS`, lưu Preset, Thumbnails), `Sync Kitsu`, `Kitsu Notes`, `Batch Update`, `Update Kitsu Now`, và tự động `2B. Kitsu Publish` kèm FFmpeg MP4/burn-in slate & fallback JPG frame 1.
+    - **Copy Engine, QC & UI đồng bộ bản Python:** Copy song song atomic `.part` (`CRC32`/`XXHash64`/`BLAKE2b`/`SHA256`), menu chuột phải 14 mục (`Force copy`, `Open/Compare in RV -wipe`, `QuickLook Space`, `Check Dest Files`...), thanh 5 nút (`ADD ▾`, `REMOVE`, `CLEAR`, `INFO`, `⚙`), đường dẫn tạm tính `COPY FROM`/`PASTE TO`, thanh tiến trình dưới đáy, `Settings` 3 tab, `Info` 2 tab, và tự lưu/khôi phục `Last Session`.
+
 - [26-12-14]
   - **Version 2.13:** Cập nhật tên nguồn shot từ `JKrender+` sang `RENDER+` trong `data_kitsu_tools.py` và `openrv_bridge.py`.
   - **Version 2.12:**

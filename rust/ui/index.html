@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Data Kitsu Tools 2.13</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Main 2-Column Workspace -->
+    <main class="workspace">
+      <!-- Left Sidebar Controls -->
+      <aside class="sidebar">
+        <!-- Profile Bar (Top of Left Column) -->
+        <div class="profile-bar">
+          <span class="lbl-muted">PROFILE:</span>
+          <select id="profileSelect" class="sunken-select profile-select" data-tip="Select a saved Project Profile to auto-switch paths & settings"></select>
+          <button id="btnProfileSave" class="btn-top" data-tip="Save current paths & settings into the selected profile">Save</button>
+          <button id="btnProfileNew" class="btn-top" data-tip="Create a new profile from current paths & settings">+ New</button>
+          <button id="btnProfileDel" class="btn-top btn-danger-ghost" data-tip="Delete the selected profile">Del</button>
+        </div>
+
+        <!-- 1. Source & Destination -->
+        <fieldset class="panel-card">
+          <legend class="panel-title">1. Source &amp; Destination</legend>
+          <div class="path-grid">
+            <div class="path-rows">
+              <div class="path-row">
+                <span class="path-lbl">COPY FROM</span>
+                <input id="inpCopyFrom" class="sunken-input" type="text" placeholder="Source render root..." data-tip="Root folder containing rendered shot versions" />
+                <button id="btnBrowseFrom" class="btn-browse" data-tip="Browse COPY FROM folder">...</button>
+              </div>
+              <div id="lblCopyPreview" class="path-preview" title="Temporary source path preview"></div>
+
+              <div class="path-row">
+                <span class="path-lbl">PASTE TO</span>
+                <input id="inpPasteTo" class="sunken-input" type="text" placeholder="Destination publish root..." data-tip="Destination root folder where shots are copied" />
+                <button id="btnBrowseTo" class="btn-browse" data-tip="Browse PASTE TO folder">...</button>
+              </div>
+              <div class="sub-info-row">
+                <span id="lblPastePreview" class="path-preview" title="Temporary destination path preview"></span>
+                <span id="lblFreeSpace" class="free-space"></span>
+              </div>
+
+              <div class="path-row">
+                <label class="chk-inline" data-tip="Read source once and mirror copy to a second destination"><input id="chkMirror" type="checkbox" /><span>MIRROR</span></label>
+                <input id="inpMirrorTo" class="sunken-input" type="text" placeholder="Optional mirror backup..." data-tip="Second mirror destination folder" />
+                <button id="btnBrowseMirror" class="btn-browse" data-tip="Browse MIRROR TO folder">...</button>
+              </div>
+            </div>
+            <button id="btnSwapPaths" class="btn-swap" data-tip="Swap COPY FROM and PASTE TO paths">⇅</button>
+          </div>
+        </fieldset>
+
+        <!-- 2A & 2B Split -->
+        <div class="mid-cards">
+          <fieldset class="panel-card">
+            <legend class="panel-title">2A. Scan &amp; Files</legend>
+            <button id="btnScan" class="btn-scan" data-tip="Scan COPY FROM for shot versions, frame counts, and Deep Header QC">SCAN</button>
+            <div class="chk-stack">
+              <label class="chk-row" data-tip="Group published shots inside a YYMMDD dated dailies subfolder"><input id="chkDailies" type="checkbox" /><span>MAKE DAILIES FOLDER</span></label>
+              <label class="chk-row" data-tip="Keep exact relative folder hierarchy from COPY FROM inside PASTE TO"><input id="chkConsistent" type="checkbox" /><span>Consistent path</span></label>
+              <label class="chk-row" data-tip="Validate magic headers (EXR/DPX/MOV/PNG/JPG/TIFF), 0-byte files, and frame gaps during SCAN"><input id="chkDeepQc" type="checkbox" checked /><span>DEEP QC (Headers)</span></label>
+            </div>
+            <div class="ext-grid">
+              <label class="chk-row" data-tip="Include .exr sequences"><input type="checkbox" class="ext-chk" value="EXR" checked /><span>EXR</span></label>
+              <label class="chk-row" data-tip="Include .dpx sequences"><input type="checkbox" class="ext-chk" value="DPX" /><span>DPX</span></label>
+              <label class="chk-row" data-tip="Include .mov / .mp4 clips"><input type="checkbox" class="ext-chk" value="MOV" checked /><span>MOV</span></label>
+              <label class="chk-row" data-tip="Include .tif / .tiff sequences"><input type="checkbox" class="ext-chk" value="TIF" /><span>TIF/TIFF</span></label>
+              <label class="chk-row" data-tip="Include .png sequences"><input type="checkbox" class="ext-chk" value="PNG" /><span>PNG</span></label>
+              <label class="chk-row" data-tip="Include .jpg / .jpeg sequences"><input type="checkbox" class="ext-chk" value="JPG" /><span>JPG</span></label>
+            </div>
+          </fieldset>
+
+          <fieldset class="panel-card">
+            <legend class="panel-title">2B. Kitsu Publish</legend>
+            <div class="chk-stack">
+              <label class="chk-row" data-tip="Automatically post destination path, preview & status updates to Kitsu after copying"><input id="chkUpdateKitsu" type="checkbox" /><span>UPDATE KITSU ON PUBLISH</span></label>
+              <div class="inline-two">
+                <label class="chk-row" data-tip="Encode and upload an H.264 MP4 preview revision to Kitsu"><input id="chkUploadMp4" type="checkbox" /><span>MP4 PREVIEW</span></label>
+                <label class="chk-row" data-tip="Overlay shot name and version slate onto the MP4 preview"><input id="chkBurninSlate" type="checkbox" /><span>BURN-IN SLATE</span></label>
+              </div>
+            </div>
+            <div class="dept-targets">
+              <div class="dept-row">
+                <input id="chkDept0" type="checkbox" data-tip="Enable/disable updating target row 1 on PUBLISH" />
+                <select id="selTask0" class="sunken-select-sm" data-tip="Kitsu task column 1"></select>
+                <span class="dept-arrow">→</span>
+                <select id="selStat0" class="sunken-select-sm" data-tip="Target Kitsu status for column 1"></select>
+              </div>
+              <div class="dept-row">
+                <input id="chkDept1" type="checkbox" checked data-tip="Enable/disable updating target row 2 on PUBLISH" />
+                <select id="selTask1" class="sunken-select-sm" data-tip="Kitsu task column 2"></select>
+                <span class="dept-arrow">→</span>
+                <select id="selStat1" class="sunken-select-sm" data-tip="Target Kitsu status for column 2"></select>
+              </div>
+              <div class="dept-row">
+                <input id="chkDept2" type="checkbox" checked data-tip="Enable/disable updating target row 3 on PUBLISH" />
+                <select id="selTask2" class="sunken-select-sm" data-tip="Kitsu task column 3"></select>
+                <span class="dept-arrow">→</span>
+                <select id="selStat2" class="sunken-select-sm" data-tip="Target Kitsu status for column 3"></select>
+              </div>
+            </div>
+          </fieldset>
+        </div>
+
+        <!-- 3. Transfer & Actions -->
+        <fieldset class="panel-card">
+          <legend class="panel-title">3. Transfer &amp; Actions</legend>
+          <div class="transfer-opts">
+            <div class="t-opts-left">
+              <label class="chk-row" data-tip="Skip files that already exist with matching size on destination"><input id="chkSkipExisting" type="checkbox" checked /><span>SKIP EXISTING</span></label>
+              <label class="chk-row" data-tip="Overwrite all existing destination files"><input id="chkOverwrite" type="checkbox" /><span>OVERWRITE</span></label>
+              <label class="chk-row" data-tip="Verify destination checksum after copying each file"><input id="chkVerify" type="checkbox" checked /><span>VERIFY</span></label>
+              <select id="selHashKind" class="sunken-select-sm" data-tip="Checksum algorithm used when VERIFY is enabled">
+                <option value="crc32">CRC32</option>
+                <option value="xxhash64">XXHash64</option>
+                <option value="blake2b">BLAKE2b</option>
+                <option value="sha256">SHA256</option>
+                <option value="none">None</option>
+              </select>
+            </div>
+            <div class="t-opts-right">
+              <span class="lbl-muted">THR:</span>
+              <label class="chk-row" data-tip="Auto-detect optimal thread count for copy engine"><input id="chkAutoThreads" type="checkbox" checked /><span>AUTO</span></label>
+              <input id="inpThreads" class="sunken-input-num" type="number" min="1" max="32" value="8" data-tip="Parallel file copies when AUTO is unchecked" />
+            </div>
+          </div>
+          <div class="transfer-btns">
+            <button id="btnStart" class="btn-action btn-start" data-tip="Start parallel atomic transfer for all ready shots">START</button>
+            <button id="btnPause" class="btn-action" disabled data-tip="Pause or resume active transfer">PAUSE</button>
+            <button id="btnStop" class="btn-action" disabled data-tip="Stop transfer cleanly and remove partial .part files">STOP</button>
+            <button id="btnDryRun" class="btn-action btn-dry" data-tip="Simulate copy & Kitsu updates without writing any files">DRY RUN</button>
+          </div>
+          <button id="btnRetryFailed" class="btn-retry hidden" data-tip="Retry copying only failed files without re-scanning">RETRY FAILED (0)</button>
+        </fieldset>
+      </aside>
+
+      <!-- Right Shot List & Telemetry -->
+      <section class="main-right">
+        <!-- SHOTS LIST Title + Kitsu Toolbar -->
+        <div class="right-header">
+          <div class="right-title-row">
+            <span class="shots-title">SHOTS LIST</span>
+            <span id="kitsuProjectBadge" class="kitsu-proj-badge hidden"></span>
+          </div>
+          <div class="right-toolbar">
+            <span id="kitsuBadge" class="kitsu-badge">Kitsu: Offline</span>
+            <button id="btnKitsuModal" class="btn-top" data-tip="Connect to Kitsu server and fetch shots directly">KITSU...</button>
+            <button id="btnSyncKitsu" class="btn-top" data-tip="Match local/dropped shots to Kitsu IDs, fill frames & task statuses">Sync Kitsu</button>
+            <button id="btnRadar" class="btn-top" data-tip="Scan COPY FROM for newer/un-copied shot folders">RADAR</button>
+            <button id="btnDestCheck" class="btn-top" data-tip="Verify headers & missing frames on PASTE TO destination">DestCheck</button>
+          </div>
+        </div>
+
+        <!-- Quick Fetch Bar -->
+        <div class="quick-fetch-bar">
+          <span class="qf-lbl">Quick Fetch:</span>
+          <select id="cmbQfTask" class="sunken-select-sm qf-select" data-tip="Optional Kitsu task column to scope Status & Assignment filters"></select>
+          <div class="multi-drop-wrap">
+            <button id="btnQfStatus" class="btn-qf multi-drop-btn" data-tip="Filter Kitsu shots by one or more task statuses">Status ▾</button>
+            <div id="popQfStatus" class="multi-drop-pop hidden"></div>
+          </div>
+          <div class="multi-drop-wrap">
+            <button id="btnQfAssign" class="btn-qf multi-drop-btn" data-tip="Filter Kitsu shots by artist assignment">Assign ▾</button>
+            <div id="popQfAssign" class="multi-drop-pop hidden"></div>
+          </div>
+          <button id="btnQfFetch" class="btn-qf" data-tip="Quick-fetch matching Kitsu shots and replace SHOTS LIST">⚡ Fetch</button>
+          <button id="btnQfAdd" class="btn-qf" data-tip="Quick-fetch matching Kitsu shots and append to SHOTS LIST">+ Add</button>
+          <button id="btnQfRefresh" class="btn-qf-icon" data-tip="Refresh Kitsu Task, Status & Artist choices">↻</button>
+        </div>
+
+        <!-- Filter Pills + Filter Input -->
+        <div class="shots-filter-bar">
+          <div class="filter-pills" id="filterPills">
+            <button class="pill active" data-filter="all">All</button>
+            <button class="pill" data-filter="ready">Ready</button>
+            <button class="pill" data-filter="mismatch">Mismatch</button>
+            <button class="pill" data-filter="missing">Missing</button>
+            <button class="pill" data-filter="done">Done</button>
+          </div>
+          <input id="inpFilterShots" class="sunken-input filter-input" type="text" placeholder="Filter shots... (Ctrl+F)" />
+        </div>
+
+        <!-- 7-Column Shot Table -->
+        <div id="dropZone" class="table-wrap">
+          <table class="shots-table">
+            <colgroup>
+              <col style="width:40px" />
+              <col style="width:72px" />
+              <col style="width:28%" />
+              <col style="width:105px" />
+              <col style="width:78px" />
+              <col style="width:150px" />
+              <col style="width:118px" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>NO</th>
+                <th>SEQ</th>
+                <th>NAME</th>
+                <th>VERSION</th>
+                <th>FRAMES</th>
+                <th>KITSU</th>
+                <th>STATUS</th>
+              </tr>
+            </thead>
+            <tbody id="shotsBody"></tbody>
+          </table>
+          <div id="emptyDropHint" class="empty-hint">
+            Drop CSV / Excel / Image (OCR) / Nuke Write (.nk) / Folder here, use Quick Fetch, or press Ctrl+V
+          </div>
+        </div>
+
+        <!-- Bottom 5 Buttons + 2 Telemetry Cards -->
+        <div class="bottom-actions">
+          <div class="action-group">
+            <div class="add-drop-wrap">
+              <button id="btnAddDropdown" class="btn-bot" data-tip="Add shots from Kitsu, CSV/Excel/Image, clipboard, folder, or disk">ADD ▾</button>
+              <div id="menuAddDropdown" class="add-drop-menu hidden">
+                <button class="ctx-item" data-add="kitsu" data-tip="Open Fetch Shots from Kitsu browser dialog">Fetch from Kitsu...</button>
+                <button class="ctx-item" data-add="import" data-tip="Import shots from CSV, Excel (.xlsx/.xlsm), Screenshot (OCR), or Nuke (.nk)">Import CSV / Excel / Image...</button>
+                <button class="ctx-item" data-add="paste" data-tip="Paste shot names, CSV table, or Nuke Write node text from clipboard">Paste Screenshot / Text (Ctrl+V)</button>
+                <button class="ctx-item" data-add="settings" data-tip="Configure OpenRV, Copy Engine, Audio SFX, Automation & Gemini OCR">Settings (OpenRV / OCR)...</button>
+                <div class="ctx-sep"></div>
+                <button class="ctx-item" data-add="folder" data-tip="Pick a shot folder on disk to add directly">Add shot folder...</button>
+                <button class="ctx-item" data-add="named" data-tip="Manually type a shot name, sequence and frame count">Add shot by name...</button>
+                <button class="ctx-item" data-add="radar" data-tip="Discover newer or un-copied shots from COPY FROM">Discover Newer Shots from Disk...</button>
+              </div>
+            </div>
+            <button id="btnRemoveSelected" class="btn-bot" data-tip="Remove selected shot(s) from SHOTS LIST (Del)">REMOVE</button>
+            <button id="btnClearShots" class="btn-bot" data-tip="Clear all shots from SHOTS LIST">CLEAR</button>
+            <button id="btnExportCsv" class="btn-bot" data-tip="Export Delivery Manifest CSV report">EXPORT CSV</button>
+            <button id="btnInfo" class="btn-bot" data-tip="About Thomas Thinh Vu, Donate QR, Changelog & Update check">INFO</button>
+            <button id="btnSettings" class="btn-bot-icon" data-tip="Settings (OpenRV path, Bandwidth, Mirror, Audio, Automation, OCR)">⚙</button>
+          </div>
+          <div class="telemetry-cards">
+            <div class="tele-card">
+              <div class="tele-label">ACTIVE TIME</div>
+              <div class="tele-row">
+                <div id="lblActivePct" class="tele-val">0 %</div>
+                <div class="tele-bar"><div id="barActivePct" class="tele-fill"></div></div>
+              </div>
+            </div>
+            <div class="tele-card">
+              <div class="tele-label">TRANSFER RATE</div>
+              <div class="tele-row">
+                <div id="lblRateMbs" class="tele-val">0.0 MB/s</div>
+                <div class="tele-bar"><div id="barRate" class="tele-fill"></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Log Console + Progress Status Bar -->
+    <footer class="console-wrap">
+      <div id="consoleLog" class="console-log"></div>
+      <div class="bottom-progress-bar" title="Transfer progress">
+        <div id="bottomProgressFill" class="bottom-progress-fill"></div>
+        <span id="lblStatusCounts" class="bottom-progress-text">0 / 0 files</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Shot Right-Click Context Menu -->
+  <div id="shotContextMenu" class="ctx-menu hidden"></div>
+
+  <!-- Studio Hover Tooltip -->
+  <div id="studioTooltip" class="studio-tooltip hidden"></div>
+
+  <!-- Generic Modal Backdrop -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div id="modalCard" class="modal-card">
+      <div class="modal-head">
+        <span id="modalTitle">Dialog</span>
+        <button id="modalClose" class="btn-icon">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFoot" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

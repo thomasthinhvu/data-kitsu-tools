@@ -88,6 +88,15 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-15]
+  - **Version 2.15:**
+    - **Rust Performance Turbocharge (`copy_engine.rs`, `scanner.rs`, `kitsu_client.rs`, `media_bridge.rs`, `app.js`):** upgraded I/O buffer to thread-local reusable `4 MB` (`IO_BUF`), implemented **Read-Once Write-Twice Mirror** (halving source NAS reads), pre-created destination directories once, replaced per-thread rate throttling with a shared `GlobalRateLimiter`, batched destination `read_dir` checks, replaced PowerShell disk-free spawn with native Win32 `GetDiskFreeSpaceExW`, parallelized Kitsu API fetches via `tokio::join!` and 2-worker concurrent `publish_shots_to_kitsu` with `-apply_trc iec61966_2_1` EXR color accuracy, optimized `renderShots()` via `DocumentFragment` + `syncRowSelection()`, and added **`RUN_RUST_RELEASE.bat`**.
+    - **New Rust Features & UI Polish:** bold high-contrast **`SCAN`** & **`START`** buttons, live **Per-Shot `%`**, **ETA (`~MM:SS left`)**, **`RETRY FAILED (N)`**, **Prep/Comp Auto-Split** + **Duplicate Path Guard** (`Resolve Duplicate Version Paths...`), native `notify` **Watch Folder**, **Local TCP IPC Server** (`.ipc_port.json`), full Nuke `Write` `dept`/`hint_version` extraction, and **`EXPORT CSV`** Delivery Manifest.
+  - **Version 2.14:**
+    - **Full Rust + Tauri v2 Port (`rust/`):** Added complete Rust rewrite alongside the Python codebase featuring Score Studio Pro Dark UI, live `~/.kitsu_docker/shared_theme.json` sync, `DATA SYNC` (`#00FFA6`) icon, `QGroupBox`-style border legends, hover tooltips across all controls and menus, and `RUN_RUST_DEV.bat`.
+    - **Full Kitsu Integration (`kitsu_client.rs`):** SSO auto-connect (`KITSU DOCKER`), Email/Password/2FA/API Token login + automatic token refresh, `Quick Fetch` bar, 4-column faceted `Kitsu Browser` (`PREPARE` / `COMPOSITING` / `ASSIGNATIONS` / `OTHER COLUMNS`, presets, thumbnails), `Sync Kitsu`, `Kitsu Notes`, `Batch Update`, `Update Kitsu Now`, and post-copy automatic `2B. Kitsu Publish` with FFmpeg MP4/slate & frame-1 JPG fallback.
+    - **Workflow, QC & Transfer Parity (`copy_engine.rs`, `shot_import.rs`, `qc_inspector.py` -> `qc_inspector.rs`, `media_bridge.rs`):** Atomic `.part` parallel copy with `CRC32`/`XXHash64`/`BLAKE2b`/`SHA256`, `Force copy`, `Strict fsync`, `Check Dest Files`, OpenRV multi-shot playlist & `-wipe` compare, QuickLook (`Space`), live temporary `COPY FROM`/`PASTE TO` path previews, CSV/Excel/Nuke Write/Image OCR (Gemini Vision + WinRT + Tesseract), 3-tab `Settings`, 2-tab `Info` (`About me` + Binance QR + `Change log`), and full `Last Session` persistence.
+
 - [26-12-14]
   - **Version 2.13:** Updated external shot source references from `JKrender+` to `RENDER+` in `data_kitsu_tools.py` and `openrv_bridge.py`.
   - **Version 2.12:**
