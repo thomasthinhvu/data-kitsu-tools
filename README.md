@@ -89,6 +89,10 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-16]
+  - **Version 2.17:**
+    - **Shot-Ordered Pipelined Copy & Immediate Per-Shot Kitsu Publish (`copy_engine.rs`, `lib.rs`):** replaced unordered Rayon work-stealing with a shot-ordered `AtomicUsize` work queue (`Shot 1 → Shot 2 → ... → Shot N` with automatic multi-thread tail spillover), emitting `shot-copy-done` immediately per shot and streaming Kitsu status + preview updates concurrently as each shot finishes without waiting for the entire queue.
+    - **JPG Comment Attachment vs MP4 Publish Revision (`kitsu_client.rs`):** added `add_comment_attachment()` (`POST actions/tasks/{task_id}/comments/{comment_id}/add-attachment`) so JPG/image previews attach directly to the Kitsu comment alongside the destination path, while MP4 previews continue publishing as official Revisions.
+    - **Full 8-Bit & 16-Bit Sound Parity (`rust/ui/assets/sfx_16bit/`, `app.js`):** copied all 6 bundled 16-bit MP3 clips, restored all 6 synthesized 8-bit chiptune melodies (`scan`, `start`, `pause`, `stop`, `done`, `clear`) on a single reusable `AudioContext`, wired all 6 triggers, and added a **`Test`** button in Settings.
   - **Version 2.16:**
     - **Deep Subfolder Scanning & `ShotIndex` Parity (`scanner.rs`, `lib.rs`):** ported Python's `name_tokens()` + `ShotIndex` into Rust (`_` / `-` / space tokenization, leading-zero normalization, optional reel tag, longest-match tie-breaker) and removed the `max_depth(3)` / `max_depth(4)` caps in `compute_path_previews()` and `run_radar()`. Shots in nested paths (e.g. `FROM VFX/FILM/R4_SC14/HHCC_SC14_090/HHCC_SC14_090_Tom_comp_v03`) now match cleanly even when named `HHCC_SC14_090_Tom-comp`.
     - **IPC `output_path` Parsing & Kitsu `ShotIndex` Fallback:** `start_ipc_server()` now parses `output_path` via `parse_nuke_write_shots()` (matching Python's `add_external_shots()`), and `kitsu_sync_shots()` / `publish_shots_to_kitsu()` fall back to `ShotIndex` matching.

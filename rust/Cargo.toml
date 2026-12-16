@@ -1,6 +1,6 @@
 [package]
 name = "kitsu-data-tools"
-version = "2.16.0"
+version = "2.17.0"
 description = "Data Kitsu Tools — VFX Shot Sync, Deep QC, Parallel Copy & Kitsu Publish"
 authors = ["Thomas Thinh Vu"]
 edition = "2021"

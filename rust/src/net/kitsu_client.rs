@@ -1257,6 +1257,52 @@ impl KitsuApi {
         Ok(())
     }
 
+    pub async fn add_comment_attachment(
+        &self,
+        session: &mut KitsuSessionInfo,
+        task_id: &str,
+        comment_id: &str,
+        file_path: &Path,
+    ) -> Result<(), String> {
+        let bytes = fs::read(file_path).map_err(|e| format!("Read attachment failed: {e}"))?;
+        let fname = file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment.jpg")
+            .to_string();
+        let low = fname.to_ascii_lowercase();
+        let mime = if low.ends_with(".png") {
+            "image/png"
+        } else if low.ends_with(".webp") {
+            "image/webp"
+        } else if low.ends_with(".mp4") {
+            "video/mp4"
+        } else {
+            "image/jpeg"
+        };
+        let part = reqwest::multipart::Part::bytes(bytes)
+            .file_name(fname)
+            .mime_str(mime)
+            .map_err(|e| format!("Mime err: {e}"))?;
+        let form = reqwest::multipart::Form::new().part("file", part);
+        let url = format!(
+            "{}/actions/tasks/{task_id}/comments/{comment_id}/add-attachment",
+            normalize_api_url(&session.api_url)
+        );
+        let resp = self
+            .client(session.verify_ssl)
+            .post(&url)
+            .bearer_auth(&session.token)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| format!("Attachment upload error: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Attachment upload HTTP {}", resp.status()));
+        }
+        Ok(())
+    }
+
     pub async fn update_shot_task(
         &self,
         session: &mut KitsuSessionInfo,
@@ -1319,8 +1365,18 @@ impl KitsuApi {
 
         if let Some(p) = preview_path {
             if p.is_file() && !comment_id.is_empty() {
-                self.add_preview(session, task_id, comment_id, p, revision)
-                    .await?;
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff") {
+                    self.add_comment_attachment(session, task_id, comment_id, p)
+                        .await?;
+                } else {
+                    self.add_preview(session, task_id, comment_id, p, revision)
+                        .await?;
+                }
             }
         }
         Ok(())

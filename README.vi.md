@@ -97,6 +97,10 @@ python3 data_kitsu_tools.py
 ## My Modification update
 
 - [26-12-16]
+  - **Version 2.17:**
+    - **Copy tập trung theo thứ tự từng Shot & Update Kitsu tức thì (`copy_engine.rs`, `lib.rs`):** chuyển từ work-stealing ngẫu nhiên sang hàng đợi `AtomicUsize` tuần tự `Shot 1 → Shot 2 → ... → Shot N` (cùng `N` luồng tập trung xử lý xong từng shot trước, luồng rảnh tự tràn sang shot kế), emit ngay `shot-copy-done` và chạy song song cập nhật Kitsu cho từng shot vừa copy xong mà không phải chờ hết danh sách.
+    - **Đính kèm ảnh JPG vào Comment & giữ MP4 ở Publish Revision (`kitsu_client.rs`):** bổ sung `add_comment_attachment()` (`add-attachment`) để ảnh JPG đi kèm luôn vào mục Comment cùng đường dẫn đích, còn MP4 Preview vẫn đăng chuẩn Publish Revision.
+    - **Khôi phục đầy đủ hệ thống Sound 8-bit & 16-bit (`rust/ui/assets/sfx_16bit/`, `app.js`):** copy đủ 6 file MP3 16-bit, khôi phục trọn bộ 6 giai điệu 8-bit (`scan`, `start`, `pause`, `stop`, `done`, `clear`) trên 1 `AudioContext` tái sử dụng, gắn đủ 6 sự kiện và thêm nút **`Test`** trong Settings.
   - **Version 2.16:**
     - **Quét thư mục lồng sâu & port `ShotIndex` chuẩn bản Python (`scanner.rs`, `lib.rs`):** port trọn vẹn `name_tokens()` + `ShotIndex` sang Rust (tách `_`/`-`/space, bỏ số `0` đầu, bỏ qua reel tag, ưu tiên longest match) và gỡ giới hạn `max_depth(3)` / `max_depth(4)` ở `compute_path_previews()` và `run_radar()`. Các shot nằm sâu nhiều tầng (VD: `FROM VFX/FILM/R4_SC14/HHCC_SC14_090/HHCC_SC14_090_Tom_comp_v03`) giờ nhận diện chính xác dù tên shot là `HHCC_SC14_090_Tom-comp`.
     - **Parse `output_path` từ IPC & Fallback `ShotIndex` cho Kitsu:** `start_ipc_server()` tự tách tên shot sạch + `seq` + `dept` + `hint_version` từ `output_path` qua `parse_nuke_write_shots()`, đồng thời `kitsu_sync_shots()` và `publish_shots_to_kitsu()` dùng `ShotIndex` fallback khi tên có hậu tố.

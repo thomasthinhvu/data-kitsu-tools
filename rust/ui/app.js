@@ -30,36 +30,90 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
-function playSfx(kind = "click") {
-  const mode = state.session?.sound_mode || "8bit";
-  if (mode === "off") return;
-  const vol = Math.max(0, Math.min(1, (state.session?.sound_volume ?? 70) / 100)) * 0.15;
-  if (vol <= 0) return;
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = mode === "16bit" ? "triangle" : "square";
-    const now = ctx.currentTime;
-    if (kind === "done") {
-      osc.frequency.setValueAtTime(523.25, now);
-      osc.frequency.setValueAtTime(659.25, now + 0.08);
-      osc.frequency.setValueAtTime(783.99, now + 0.16);
-      gain.gain.setValueAtTime(vol, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+const SFX_16BIT_MAP = {
+  done: "assets/sfx_16bit/1_currency_s.mp3",
+  clear: "assets/sfx_16bit/9_maps.mp3",
+  pause: "assets/sfx_16bit/6_item_t2.mp3",
+  stop: "assets/sfx_16bit/5_item_t1.mp3",
+  scan: "assets/sfx_16bit/2_currency_a.mp3",
+  start: "assets/sfx_16bit/10_stack.mp3",
+};
+const SFX_8BIT_RECIPES = {
+  scan: [[440.0, 0.045], [523.25, 0.045], [659.25, 0.045], [587.33, 0.045], [783.99, 0.06], [1046.5, 0.10]],
+  start: [[392.0, 0.05], [523.25, 0.05], [659.25, 0.05], [783.99, 0.06], [659.25, 0.045], [1046.5, 0.13]],
+  pause: [[659.25, 0.055], [523.25, 0.08]],
+  stop: [[783.99, 0.055], [659.25, 0.055], [587.33, 0.055], [523.25, 0.06], [392.0, 0.13]],
+  done: [[523.25, 0.06], [659.25, 0.06], [783.99, 0.06], [1046.5, 0.09], [783.99, 0.06], [1046.5, 0.22]],
+  clear: [[659.25, 0.045], [523.25, 0.045], [392.0, 0.05], [261.63, 0.11], [146.83, 0.14]],
+  click: [[587.33, 0.04]],
+};
+let _sfxCtx = null;
+const _sfx16Cache = {};
+
+function _getAudioCtx() {
+  if (!_sfxCtx) {
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (Ctor) _sfxCtx = new Ctor();
+  }
+  if (_sfxCtx && _sfxCtx.state === "suspended") {
+    _sfxCtx.resume().catch(() => {});
+  }
+  return _sfxCtx;
+}
+
+function _play8BitNotes(notes, vol) {
+  const ctx = _getAudioCtx();
+  if (!ctx) return;
+  let t = ctx.currentTime;
+  for (const [freq, dur] of notes) {
+    if (freq > 0) {
+      const osc = ctx.createOscillator();
+      const sub = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "square";
+      sub.type = "square";
+      osc.frequency.setValueAtTime(freq, t);
+      sub.frequency.setValueAtTime(freq * 0.5, t);
+      gain.gain.setValueAtTime(vol * 0.22, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
       osc.connect(gain);
+      sub.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.29);
-    } else {
-      osc.frequency.setValueAtTime(440, now);
-      gain.gain.setValueAtTime(vol * 0.6, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.07);
+      osc.start(t);
+      sub.start(t);
+      osc.stop(t + dur + 0.005);
+      sub.stop(t + dur + 0.005);
     }
+    t += dur;
+  }
+}
+
+function playSfx(kind = "click", overrideMode = null, overrideVol = null) {
+  const mode = overrideMode || state.session?.sound_mode || "8bit";
+  if (mode === "off") return;
+  const volRaw = overrideVol !== null ? overrideVol : (state.session?.sound_volume ?? 70);
+  const vol = Math.max(0, Math.min(1, volRaw / 100));
+  if (vol <= 0) return;
+
+  if (mode === "16bit" && SFX_16BIT_MAP[kind]) {
+    try {
+      let audio = _sfx16Cache[kind];
+      if (!audio) {
+        audio = new Audio(SFX_16BIT_MAP[kind]);
+        _sfx16Cache[kind] = audio;
+      }
+      audio.volume = vol;
+      audio.currentTime = 0;
+      const pr = audio.play();
+      if (pr && typeof pr.catch === "function") {
+        pr.catch(() => _play8BitNotes(SFX_8BIT_RECIPES[kind] || SFX_8BIT_RECIPES.click, vol));
+      }
+      return;
+    } catch (_) {}
+  }
+
+  try {
+    _play8BitNotes(SFX_8BIT_RECIPES[kind] || SFX_8BIT_RECIPES.click, vol);
   } catch (_) {}
 }
 
@@ -1543,6 +1597,7 @@ function openSettingsModal() {
          <div class="kitsu-row-inline">
            <input id="setVol" type="range" min="0" max="100" value="${s.sound_volume ?? 70}" style="flex:1" />
            <span id="setVolLbl" style="width:36px">${s.sound_volume ?? 70}%</span>
+           <button id="setTestSfx" class="btn-sm">Test</button>
          </div>
        </div>
        <label class="chk-row"><input id="setWatch" type="checkbox" ${s.watch_folder ? "checked" : ""} /><span>Watch COPY FROM every 5s and auto-rescan</span></label>
@@ -1596,6 +1651,7 @@ function openSettingsModal() {
     };
   });
   $("setVol").oninput = () => ($("setVolLbl").textContent = `${$("setVol").value}%`);
+  $("setTestSfx").onclick = () => playSfx("done", $("setSoundMode").value, parseInt($("setVol").value || "70", 10));
   $("setRvDetect").onclick = async () => {
     const found = await invoke("detect_openrv_paths").catch(() => []);
     if (found.length) $("setRvExe").value = found[0];
@@ -1633,7 +1689,7 @@ async function openInfoModal() {
          <button id="btnCopyWallet" class="btn-sm">Copy</button>
        </div>
        <div class="kitsu-row-inline" style="justify-content:space-between;margin-top:4px">
-         <span id="lblUpdateStatus">Current version: 2.16</span>
+         <span id="lblUpdateStatus">Current version: 2.17</span>
          <button id="btnCheckUpdate" class="btn-sm">Check for update</button>
        </div>
      </div>
@@ -1715,7 +1771,7 @@ async function init() {
     renderShots();
     logLine(`Previous session restored: ${state.shots.length} shot(s).`);
   } else {
-    logLine("Data Kitsu Tools 2.16 (Rust + Tauri v2) ready.");
+    logLine("Data Kitsu Tools 2.17 (Rust + Tauri v2) ready.");
   }
 
   window.addEventListener("beforeunload", () => {
@@ -1731,6 +1787,15 @@ async function init() {
 
   await listen("theme-updated", (ev) => { applyTheme(ev.payload); logLine(`Theme synced: ${ev.payload.theme_id}`); });
   await listen("transfer-log", (ev) => logLine(ev.payload));
+  await listen("shot-copy-done", (ev) => {
+    const { shot_name, ok } = ev.payload || {};
+    if (!shot_name) return;
+    const sh = state.shots.find((s) => s.name === shot_name);
+    if (sh && sh.scan && ok) {
+      sh.scan.copied = true;
+      renderShots();
+    }
+  });
   await listen("kitsu-shot-updated", (ev) => {
     const sh = state.shots.find((s) => s.id === ev.payload.shot_id || s.name === ev.payload.shot_name);
     if (sh) {
@@ -1908,6 +1973,7 @@ $("btnClearShots").onclick = () => {
   renderShots();
   scheduleSessionSave();
   schedulePathPreview();
+  playSfx("clear");
 };
 $("btnExportCsv").onclick = async () => {
   if (!state.shots.length) return logLine("No shots to export.");
@@ -1945,7 +2011,7 @@ $("btnScan").onclick = async () => {
     renderShots();
     schedulePathPreview();
     scheduleSessionSave();
-    playSfx("click");
+    playSfx("scan");
     logLine("Scan complete.");
   } catch (e) {
     logLine(`Scan failed: ${e}`);
@@ -1968,6 +2034,7 @@ $("btnDryRun").onclick = async () => {
 
 $("btnStart").onclick = async () => {
   await persistSession();
+  playSfx("start");
   const payload = state.shots.map((s) => ({ ...s, selected: true }));
   await invoke("start_transfer", {
     shots: payload,
@@ -1976,8 +2043,14 @@ $("btnStart").onclick = async () => {
     ffmpegPath: state.session?.ffmpeg_path || "",
   }).catch((e) => logLine(`Start error: ${e}`));
 };
-$("btnPause").onclick = async () => invoke("pause_transfer", { paused: !state.transferPaused });
-$("btnStop").onclick = async () => invoke("stop_transfer");
+$("btnPause").onclick = async () => {
+  playSfx("pause");
+  await invoke("pause_transfer", { paused: !state.transferPaused });
+};
+$("btnStop").onclick = async () => {
+  playSfx("stop");
+  await invoke("stop_transfer");
+};
 
 $("btnRadar").onclick = async () => {
   const items = await invoke("run_radar_check", { settings: getScanSettings() }).catch((e) => { logLine(e); return []; });

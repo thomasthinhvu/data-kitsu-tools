@@ -1,7 +1,6 @@
 use crate::core::models::{CopyJob, HashKind, TransferProgress};
 use blake2::{Blake2b512, Digest as Blake2Digest};
 use crc32fast::Hasher as Crc32Hasher;
-use rayon::prelude::*;
 use sha2::Sha256;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -356,7 +355,7 @@ fn copy_with_retry(
     Err(last_err)
 }
 
-pub fn execute_copy_jobs<F, L>(
+pub fn execute_copy_jobs<F, L, S>(
     jobs: &[CopyJob],
     overwrite: bool,
     verify: bool,
@@ -367,10 +366,12 @@ pub fn execute_copy_jobs<F, L>(
     ctrl: TransferControl,
     mut on_progress: F,
     mut on_log: L,
+    mut on_shot_done: S,
 ) -> TransferProgress
 where
     F: FnMut(TransferProgress) + Send,
     L: FnMut(String) + Send,
+    S: FnMut(String, bool) + Send,
 {
     let total_files = jobs.len();
     let total_bytes: u64 = jobs.iter().map(|j| j.size_bytes).sum();
@@ -397,20 +398,32 @@ where
         let _ = fs::create_dir_all(dir);
     }
 
-    // Per-shot progress trackers
+    // Per-shot progress & completion trackers (preserving shot order via AtomicUsize cursor)
     let mut shot_totals: HashMap<String, u64> = HashMap::new();
     let mut shot_done_map: HashMap<String, Arc<AtomicU64>> = HashMap::new();
+    let mut shot_remaining_map: HashMap<String, Arc<AtomicUsize>> = HashMap::new();
+    let mut shot_failed_map: HashMap<String, Arc<AtomicUsize>> = HashMap::new();
     for j in jobs {
         *shot_totals.entry(j.shot_name.clone()).or_insert(0) += j.size_bytes;
         shot_done_map
             .entry(j.shot_name.clone())
             .or_insert_with(|| Arc::new(AtomicU64::new(0)));
+        let rem = shot_remaining_map
+            .entry(j.shot_name.clone())
+            .or_insert_with(|| Arc::new(AtomicUsize::new(0)));
+        rem.fetch_add(1, Ordering::Relaxed);
+        shot_failed_map
+            .entry(j.shot_name.clone())
+            .or_insert_with(|| Arc::new(AtomicUsize::new(0)));
     }
     let shot_done_arc = Arc::new(shot_done_map);
+    let shot_rem_arc = Arc::new(shot_remaining_map);
+    let shot_fail_arc = Arc::new(shot_failed_map);
 
     let limiter = Arc::new(GlobalRateLimiter::new(bandwidth_mb_s));
     let (log_tx, log_rx) = std::sync::mpsc::channel::<String>();
     let (file_tx, file_rx) = std::sync::mpsc::channel::<String>();
+    let (shot_done_tx, shot_done_rx) = std::sync::mpsc::channel::<(String, bool)>();
 
     let n_threads = threads.clamp(1, 32);
     let pool = rayon::ThreadPoolBuilder::new()
@@ -419,6 +432,7 @@ where
         .ok();
 
     let jobs_owned = jobs.to_vec();
+    let next_idx = Arc::new(AtomicUsize::new(0));
     let df = done_files.clone();
     let sf = skipped_files.clone();
     let ff = failed_files.clone();
@@ -428,62 +442,106 @@ where
     let ctrl_bg = ctrl.clone();
     let lim_bg = limiter.clone();
     let sdm_bg = shot_done_arc.clone();
+    let srm_bg = shot_rem_arc.clone();
+    let sfm_bg = shot_fail_arc.clone();
 
     let handle = std::thread::spawn(move || {
         let run = || {
-            jobs_owned.par_iter().for_each(|job| {
-                if ctrl_bg.stop.load(Ordering::Relaxed) {
-                    return;
-                }
-                let fname = job
-                    .src
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                let _ = file_tx.send(fname.clone());
-                let shot_counter = sdm_bg.get(&job.shot_name).map(|a| a.as_ref());
+            rayon::scope(|scope| {
+                for _ in 0..n_threads {
+                    let jobs_ref = &jobs_owned;
+                    let idx_cur = next_idx.clone();
+                    let ctrl_w = ctrl_bg.clone();
+                    let df_w = df.clone();
+                    let sf_w = sf.clone();
+                    let ff_w = ff.clone();
+                    let db_w = db.clone();
+                    let fj_w = fj.clone();
+                    let hk_w = hk.clone();
+                    let lim_w = lim_bg.clone();
+                    let sdm_w = sdm_bg.clone();
+                    let srm_w = srm_bg.clone();
+                    let sfm_w = sfm_bg.clone();
+                    let log_w = log_tx.clone();
+                    let file_w = file_tx.clone();
+                    let sd_w = shot_done_tx.clone();
 
-                let skip = !(overwrite || job.force_overwrite)
-                    && fs::metadata(&job.dst).map(|m| m.len()).ok() == Some(job.size_bytes)
-                    && job.mirror_dst.as_ref().map_or(true, |m| {
-                        fs::metadata(m).map(|md| md.len()).ok() == Some(job.size_bytes)
-                    })
-                    && fs::metadata(&job.src).is_ok();
+                    scope.spawn(move |_| {
+                        loop {
+                            if ctrl_w.stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let idx = idx_cur.fetch_add(1, Ordering::Relaxed);
+                            if idx >= jobs_ref.len() {
+                                break;
+                            }
+                            let job = &jobs_ref[idx];
+                            let fname = job
+                                .src
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let _ = file_w.send(fname.clone());
+                            let shot_counter = sdm_w.get(&job.shot_name).map(|a| a.as_ref());
 
-                if skip {
-                    sf.fetch_add(1, Ordering::Relaxed);
-                    df.fetch_add(1, Ordering::Relaxed);
-                    db.fetch_add(job.size_bytes, Ordering::Relaxed);
-                    if let Some(sc) = shot_counter {
-                        sc.fetch_add(job.size_bytes, Ordering::Relaxed);
-                    }
-                    return;
-                }
+                            let skip = !(overwrite || job.force_overwrite)
+                                && fs::metadata(&job.dst).map(|m| m.len()).ok() == Some(job.size_bytes)
+                                && job.mirror_dst.as_ref().map_or(true, |m| {
+                                    fs::metadata(m).map(|md| md.len()).ok() == Some(job.size_bytes)
+                                })
+                                && fs::metadata(&job.src).is_ok();
 
-                match copy_with_retry(
-                    &job.src,
-                    &job.dst,
-                    job.mirror_dst.as_deref(),
-                    &hk,
-                    verify,
-                    lim_bg.as_ref().as_ref(),
-                    strict_fsync,
-                    &ctrl_bg,
-                    &db,
-                    shot_counter,
-                ) {
-                    Ok(()) => {
-                        df.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(e) => {
-                        ff.fetch_add(1, Ordering::Relaxed);
-                        df.fetch_add(1, Ordering::Relaxed);
-                        if let Ok(mut g) = fj.lock() {
-                            g.push(job.clone());
+                            let mut job_ok = true;
+                            if skip {
+                                sf_w.fetch_add(1, Ordering::Relaxed);
+                                df_w.fetch_add(1, Ordering::Relaxed);
+                                db_w.fetch_add(job.size_bytes, Ordering::Relaxed);
+                                if let Some(sc) = shot_counter {
+                                    sc.fetch_add(job.size_bytes, Ordering::Relaxed);
+                                }
+                            } else {
+                                match copy_with_retry(
+                                    &job.src,
+                                    &job.dst,
+                                    job.mirror_dst.as_deref(),
+                                    &hk_w,
+                                    verify,
+                                    lim_w.as_ref().as_ref(),
+                                    strict_fsync,
+                                    &ctrl_w,
+                                    &db_w,
+                                    shot_counter,
+                                ) {
+                                    Ok(()) => {
+                                        df_w.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                    Err(e) => {
+                                        job_ok = false;
+                                        ff_w.fetch_add(1, Ordering::Relaxed);
+                                        df_w.fetch_add(1, Ordering::Relaxed);
+                                        if let Some(fc) = sfm_w.get(&job.shot_name) {
+                                            fc.fetch_add(1, Ordering::Relaxed);
+                                        }
+                                        if let Ok(mut g) = fj_w.lock() {
+                                            g.push(job.clone());
+                                        }
+                                        let _ = log_w.send(format!("[ERR] {fname}: {e}"));
+                                    }
+                                }
+                            }
+
+                            if let Some(rem) = srm_w.get(&job.shot_name) {
+                                if rem.fetch_sub(1, Ordering::AcqRel) == 1 && !ctrl_w.stop.load(Ordering::Relaxed) {
+                                    let shot_fails = sfm_w
+                                        .get(&job.shot_name)
+                                        .map(|f| f.load(Ordering::Relaxed))
+                                        .unwrap_or(0);
+                                    let _ = sd_w.send((job.shot_name.clone(), job_ok && shot_fails == 0));
+                                }
+                            }
                         }
-                        let _ = log_tx.send(format!("[ERR] {fname}: {e}"));
-                    }
+                    });
                 }
             });
         };
@@ -513,6 +571,9 @@ where
     while !handle.is_finished() {
         while let Ok(msg) = log_rx.try_recv() {
             on_log(msg);
+        }
+        while let Ok((sname, ok)) = shot_done_rx.try_recv() {
+            on_shot_done(sname, ok);
         }
         while let Ok(f) = file_rx.try_recv() {
             current_file = f;
@@ -559,6 +620,9 @@ where
     let _ = handle.join();
     while let Ok(msg) = log_rx.try_recv() {
         on_log(msg);
+    }
+    while let Ok((sname, ok)) = shot_done_rx.try_recv() {
+        on_shot_done(sname, ok);
     }
 
     let elapsed = start.elapsed().as_secs_f64().max(0.001);
@@ -618,6 +682,7 @@ mod tests {
             force_overwrite: false,
         }];
 
+        let mut shot_done_events = Vec::new();
         let prog = execute_copy_jobs(
             &jobs,
             true,
@@ -629,12 +694,14 @@ mod tests {
             TransferControl::default(),
             |_| {},
             |_| {},
+            |sname, ok| shot_done_events.push((sname, ok)),
         );
         assert_eq!(prog.done_files, 1);
         assert_eq!(prog.failed_files, 0);
         assert!(dst.exists());
         assert!(mir.exists());
         assert!(prog.failed_jobs.is_empty());
+        assert_eq!(shot_done_events, vec![("SH01".to_string(), true)]);
 
         let h_xx = hash_file(&dst, &HashKind::XxHash64).unwrap();
         assert_eq!(h_xx.len(), 16);

@@ -77,6 +77,12 @@ pub struct KitsuShotUpdatedEvent {
     pub summary: String,
 }
 
+#[derive(Serialize, Clone)]
+pub struct ShotCopyDoneEvent {
+    pub shot_name: String,
+    pub ok: bool,
+}
+
 #[derive(Serialize)]
 pub struct BatchUpdateResult {
     pub ok_count: usize,
@@ -345,6 +351,177 @@ fn parse_revision_from_version(ver_text: &str) -> Option<i32> {
         .and_then(|m| m.as_str().parse::<i32>().ok())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn publish_single_shot_to_kitsu(
+    app_c: AppHandle,
+    api_c: KitsuApi,
+    mut ks_c: KitsuSessionInfo,
+    shot: Shot,
+    settings_c: ScanSettings,
+    copy_from_c: PathBuf,
+    paste_to_c: PathBuf,
+    dailies_c: String,
+    ff_c: Option<String>,
+    nmap_c: Arc<HashMap<String, String>>,
+    kidx_c: Arc<ShotIndex>,
+    targets_c: Arc<Vec<crate::core::models::KitsuPublishTarget>>,
+    proj_id: String,
+    upload_mp4: bool,
+    burnin_slate: bool,
+    sem_c: Arc<tokio::sync::Semaphore>,
+) {
+    let _permit = match sem_c.acquire().await {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let unit_opt = shot.scan.as_ref().and_then(|sc| sc.units.first());
+    let dest_path = if let Some(unit) = unit_opt {
+        if let Some(ref sc) = shot.scan {
+            if !sc.dest.trim().is_empty() {
+                sc.dest.clone()
+            } else {
+                destination_base(
+                    unit,
+                    settings_c.consistent_path,
+                    &copy_from_c,
+                    &paste_to_c,
+                    &dailies_c,
+                )
+                .to_string_lossy()
+                .into_owned()
+            }
+        } else {
+            String::new()
+        }
+    } else if !paste_to_c.as_os_str().is_empty() {
+        paste_to_c.join(&shot.name).to_string_lossy().into_owned()
+    } else {
+        shot.name.clone()
+    };
+
+    let shot_id = if !shot.kitsu_shot_id.trim().is_empty() {
+        shot.kitsu_shot_id.clone()
+    } else {
+        nmap_c
+            .get(&shot.name.trim().to_ascii_lowercase())
+            .cloned()
+            .or_else(|| {
+                let hits = kidx_c.match_folder(&shot.name);
+                hits.first()
+                    .and_then(|h| nmap_c.get(&h.trim().to_ascii_lowercase()))
+                    .cloned()
+            })
+            .unwrap_or_default()
+    };
+    if shot_id.is_empty() {
+        let _ = app_c.emit(
+            "transfer-log",
+            format!("[Kitsu {}] Skipped: shot not found in Kitsu project.", shot.name),
+        );
+        return;
+    }
+
+    let ver_text = shot
+        .scan
+        .as_ref()
+        .map(|sc| sc.version_text.clone())
+        .unwrap_or_default();
+    let revision = parse_revision_from_version(&ver_text);
+    let temp_dir = std::env::temp_dir().join(format!("dkt_prev_{}", shot.id));
+    let mut preview_file: Option<PathBuf> = None;
+
+    if let (Some(ref ff), Some(unit)) = (&ff_c, unit_opt) {
+        let src_files = unit.copy_files.clone();
+        let ff_bin = ff.clone();
+        let td = temp_dir.clone();
+        let sname = shot.name.clone();
+        let vtxt = ver_text.clone();
+        preview_file = tokio::task::spawn_blocking(move || {
+            let mut p_out: Option<PathBuf> = None;
+            if upload_mp4 {
+                let slate = if burnin_slate {
+                    format!("{sname} {vtxt}").trim().to_string()
+                } else {
+                    String::new()
+                };
+                let out_mp4 = td.join(format!("{sname}_preview.mp4"));
+                if let Ok(p) = render_preview_mp4(&ff_bin, &src_files, &out_mp4, &slate) {
+                    p_out = Some(p);
+                }
+            }
+            if p_out.is_none() {
+                let out_jpg = td.join(format!("{sname}_frame1.jpg"));
+                if let Ok(p) = capture_first_frame_jpg(&ff_bin, &src_files, &out_jpg) {
+                    p_out = Some(p);
+                }
+            }
+            p_out
+        })
+        .await
+        .unwrap_or(None);
+    }
+
+    let primary = &targets_c[0];
+    match api_c
+        .update_shot_task(
+            &mut ks_c,
+            &proj_id,
+            &shot_id,
+            &primary.task_type,
+            &primary.status,
+            &dest_path,
+            preview_file.as_deref(),
+            revision,
+        )
+        .await
+    {
+        Ok(()) => {
+            let mut updated_cols = vec![format!("{}->{}", primary.task_type, primary.status)];
+            for extra in targets_c.iter().skip(1) {
+                if extra.task_type.eq_ignore_ascii_case(&primary.task_type) {
+                    continue;
+                }
+                if api_c
+                    .update_shot_task(
+                        &mut ks_c,
+                        &proj_id,
+                        &shot_id,
+                        &extra.task_type,
+                        &extra.status,
+                        &dest_path,
+                        None,
+                        None,
+                    )
+                    .await
+                    .is_ok()
+                {
+                    updated_cols.push(format!("{}->{}", extra.task_type, extra.status));
+                }
+            }
+            let summary = updated_cols.join(" | ");
+            let _ = app_c.emit(
+                "transfer-log",
+                format!("[Kitsu {}] Published: {}", shot.name, summary),
+            );
+            let _ = app_c.emit(
+                "kitsu-shot-updated",
+                KitsuShotUpdatedEvent {
+                    shot_id: shot.id.clone(),
+                    shot_name: shot.name.clone(),
+                    summary,
+                },
+            );
+        }
+        Err(e) => {
+            let _ = app_c.emit(
+                "transfer-log",
+                format!("[Kitsu {}] Publish failed: {e}", shot.name),
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
 async fn publish_shots_to_kitsu(
     app_log: AppHandle,
     kitsu_api: KitsuApi,
@@ -394,174 +571,24 @@ async fn publish_shots_to_kitsu(
         if !shot.selected {
             continue;
         }
-        let sem_c = sem.clone();
-        let app_c = app_log.clone();
-        let api_c = kitsu_api.clone();
-        let mut ks_c = ks.clone();
-        let settings_c = settings.clone();
-        let copy_from_c = copy_from.clone();
-        let paste_to_c = paste_to.clone();
-        let dailies_c = dailies.clone();
-        let ff_c = ffmpeg_opt.clone();
-        let nmap_c = name_map_arc.clone();
-        let kidx_c = k_index.clone();
-        let targets_c = targets_arc.clone();
-        let proj_id = pub_cfg.project_id.clone();
-        let upload_mp4 = pub_cfg.upload_mp4;
-        let burnin_slate = pub_cfg.burnin_slate;
-
-        handles.push(tokio::spawn(async move {
-            let _permit = match sem_c.acquire().await {
-                Ok(p) => p,
-                Err(_) => return,
-            };
-            let unit_opt = shot.scan.as_ref().and_then(|sc| sc.units.first());
-            let dest_path = if let Some(unit) = unit_opt {
-                if let Some(ref sc) = shot.scan {
-                    if !sc.dest.trim().is_empty() {
-                        sc.dest.clone()
-                    } else {
-                        destination_base(
-                            unit,
-                            settings_c.consistent_path,
-                            &copy_from_c,
-                            &paste_to_c,
-                            &dailies_c,
-                        )
-                        .to_string_lossy()
-                        .into_owned()
-                    }
-                } else {
-                    String::new()
-                }
-            } else if !paste_to_c.as_os_str().is_empty() {
-                paste_to_c.join(&shot.name).to_string_lossy().into_owned()
-            } else {
-                shot.name.clone()
-            };
-
-            let shot_id = if !shot.kitsu_shot_id.trim().is_empty() {
-                shot.kitsu_shot_id.clone()
-            } else {
-                nmap_c
-                    .get(&shot.name.trim().to_ascii_lowercase())
-                    .cloned()
-                    .or_else(|| {
-                        let hits = kidx_c.match_folder(&shot.name);
-                        hits.first()
-                            .and_then(|h| nmap_c.get(&h.trim().to_ascii_lowercase()))
-                            .cloned()
-                    })
-                    .unwrap_or_default()
-            };
-            if shot_id.is_empty() {
-                let _ = app_c.emit(
-                    "transfer-log",
-                    format!("[Kitsu {}] Skipped: shot not found in Kitsu project.", shot.name),
-                );
-                return;
-            }
-
-            let ver_text = shot
-                .scan
-                .as_ref()
-                .map(|sc| sc.version_text.clone())
-                .unwrap_or_default();
-            let revision = parse_revision_from_version(&ver_text);
-            let temp_dir = std::env::temp_dir().join(format!("dkt_prev_{}", shot.id));
-            let mut preview_file: Option<PathBuf> = None;
-
-            if let (Some(ref ff), Some(unit)) = (&ff_c, unit_opt) {
-                let src_files = unit.copy_files.clone();
-                let ff_bin = ff.clone();
-                let td = temp_dir.clone();
-                let sname = shot.name.clone();
-                let vtxt = ver_text.clone();
-                preview_file = tokio::task::spawn_blocking(move || {
-                    let mut p_out: Option<PathBuf> = None;
-                    if upload_mp4 {
-                        let slate = if burnin_slate {
-                            format!("{sname} {vtxt}").trim().to_string()
-                        } else {
-                            String::new()
-                        };
-                        let out_mp4 = td.join(format!("{sname}_preview.mp4"));
-                        if let Ok(p) = render_preview_mp4(&ff_bin, &src_files, &out_mp4, &slate) {
-                            p_out = Some(p);
-                        }
-                    }
-                    if p_out.is_none() {
-                        let out_jpg = td.join(format!("{sname}_frame1.jpg"));
-                        if let Ok(p) = capture_first_frame_jpg(&ff_bin, &src_files, &out_jpg) {
-                            p_out = Some(p);
-                        }
-                    }
-                    p_out
-                })
-                .await
-                .unwrap_or(None);
-            }
-
-            let primary = &targets_c[0];
-            match api_c
-                .update_shot_task(
-                    &mut ks_c,
-                    &proj_id,
-                    &shot_id,
-                    &primary.task_type,
-                    &primary.status,
-                    &dest_path,
-                    preview_file.as_deref(),
-                    revision,
-                )
-                .await
-            {
-                Ok(()) => {
-                    let mut updated_cols = vec![format!("{}->{}", primary.task_type, primary.status)];
-                    for extra in targets_c.iter().skip(1) {
-                        if extra.task_type.eq_ignore_ascii_case(&primary.task_type) {
-                            continue;
-                        }
-                        if api_c
-                            .update_shot_task(
-                                &mut ks_c,
-                                &proj_id,
-                                &shot_id,
-                                &extra.task_type,
-                                &extra.status,
-                                &dest_path,
-                                None,
-                                None,
-                            )
-                            .await
-                            .is_ok()
-                        {
-                            updated_cols.push(format!("{}->{}", extra.task_type, extra.status));
-                        }
-                    }
-                    let summary = updated_cols.join(" | ");
-                    let _ = app_c.emit(
-                        "transfer-log",
-                        format!("[Kitsu {}] Published: {}", shot.name, summary),
-                    );
-                    let _ = app_c.emit(
-                        "kitsu-shot-updated",
-                        KitsuShotUpdatedEvent {
-                            shot_id: shot.id.clone(),
-                            shot_name: shot.name.clone(),
-                            summary,
-                        },
-                    );
-                }
-                Err(e) => {
-                    let _ = app_c.emit(
-                        "transfer-log",
-                        format!("[Kitsu {}] Publish failed: {e}", shot.name),
-                    );
-                }
-            }
-            let _ = std::fs::remove_dir_all(&temp_dir);
-        }));
+        handles.push(tokio::spawn(publish_single_shot_to_kitsu(
+            app_log.clone(),
+            kitsu_api.clone(),
+            ks.clone(),
+            shot,
+            settings.clone(),
+            copy_from.clone(),
+            paste_to.clone(),
+            dailies.clone(),
+            ffmpeg_opt.clone(),
+            name_map_arc.clone(),
+            k_index.clone(),
+            targets_arc.clone(),
+            pub_cfg.project_id.clone(),
+            pub_cfg.upload_mp4,
+            pub_cfg.burnin_slate,
+            sem.clone(),
+        )));
     }
 
     for h in handles {
@@ -604,17 +631,85 @@ async fn start_transfer(
     };
     let ff_bin_cfg = ffmpeg_path.unwrap_or_default();
 
+    let shots_by_name: HashMap<String, Shot> = shots
+        .iter()
+        .filter(|s| s.selected)
+        .map(|s| (s.name.clone(), s.clone()))
+        .collect();
+
+    // Streaming per-shot Kitsu publisher: runs concurrently as soon as each shot finishes copying
+    let shot_pub_tx: Option<tokio::sync::mpsc::UnboundedSender<Shot>> = if let (Some(pub_cfg), Some(mut ksess)) = (kitsu_publish, active_kitsu) {
+        let targets: Vec<_> = pub_cfg
+            .targets
+            .into_iter()
+            .filter(|t| t.enabled && !t.task_type.trim().is_empty() && !t.status.trim().is_empty())
+            .collect();
+        if pub_cfg.enabled && ksess.authenticated && !pub_cfg.project_id.trim().is_empty() && !targets.is_empty() {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Shot>();
+            let app_d = app.clone();
+            let api_d = kitsu_api.clone();
+            let settings_d = settings.clone();
+            let ff_d = ff_bin_cfg.clone();
+            let proj_id = pub_cfg.project_id.clone();
+            let upload_mp4 = pub_cfg.upload_mp4;
+            let burnin_slate = pub_cfg.burnin_slate;
+            tauri::async_runtime::spawn(async move {
+                let copy_from = PathBuf::from(settings_d.copy_from.trim());
+                let paste_to = PathBuf::from(settings_d.paste_to.trim());
+                let dailies = dailies_folder_name(settings_d.dailies);
+                let ffmpeg_opt = find_ffmpeg(&ff_d);
+                let mut k_name_map: HashMap<String, String> = HashMap::new();
+                let mut k_names: Vec<String> = Vec::new();
+                if let Ok(kshots) = api_d.get_shots_enriched(&mut ksess, &proj_id, None, None, false, false).await {
+                    for k in kshots {
+                        k_name_map.insert(k.name.trim().to_ascii_lowercase(), k.id);
+                        k_names.push(k.name);
+                    }
+                }
+                let k_index = Arc::new(ShotIndex::new(&k_names));
+                let nmap_arc = Arc::new(k_name_map);
+                let targets_arc = Arc::new(targets);
+                let sem = Arc::new(tokio::sync::Semaphore::new(2));
+                while let Some(sh) = rx.recv().await {
+                    tokio::spawn(publish_single_shot_to_kitsu(
+                        app_d.clone(),
+                        api_d.clone(),
+                        ksess.clone(),
+                        sh,
+                        settings_d.clone(),
+                        copy_from.clone(),
+                        paste_to.clone(),
+                        dailies.clone(),
+                        ffmpeg_opt.clone(),
+                        nmap_arc.clone(),
+                        k_index.clone(),
+                        targets_arc.clone(),
+                        proj_id.clone(),
+                        upload_mp4,
+                        burnin_slate,
+                        sem.clone(),
+                    ));
+                }
+            });
+            Some(tx)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let app_done = app.clone();
     std::thread::spawn(move || {
         let _ = app_log.emit(
             "transfer-log",
             format!(
-                "Starting transfer of {} file(s) ({threads} threads, verify={}, hash={})...",
+                "Starting shot-ordered transfer of {} file(s) ({threads} threads, verify={}, hash={})...",
                 jobs.len(),
                 settings.verify,
                 hash_kind.as_str()
             ),
         );
-        let ctrl_check = ctrl.clone();
         let res: TransferProgress = execute_copy_jobs(
             &jobs,
             settings.overwrite,
@@ -630,7 +725,16 @@ async fn start_transfer(
             |msg| {
                 let _ = app_log.emit("transfer-log", msg);
             },
+            |sname, ok| {
+                let _ = app_done.emit("shot-copy-done", ShotCopyDoneEvent { shot_name: sname.clone(), ok });
+                if ok {
+                    if let (Some(tx), Some(sh)) = (&shot_pub_tx, shots_by_name.get(&sname)) {
+                        let _ = tx.send(sh.clone());
+                    }
+                }
+            },
         );
+        drop(shot_pub_tx);
         let _ = app_log.emit(
             "transfer-log",
             format!(
@@ -638,23 +742,6 @@ async fn start_transfer(
                 res.done_files, res.total_files, res.skipped_files, res.failed_files, res.rate_mb_s
             ),
         );
-
-        // Post-copy automatic Kitsu Publish pipeline
-        if !ctrl_check.stop.load(Ordering::Relaxed) && res.failed_files == 0 {
-            if let (Some(pub_cfg), Some(ksess)) = (kitsu_publish, active_kitsu) {
-                if pub_cfg.enabled && ksess.authenticated && !pub_cfg.project_id.trim().is_empty() {
-                    tauri::async_runtime::spawn(publish_shots_to_kitsu(
-                        app_log,
-                        kitsu_api,
-                        ksess,
-                        shots,
-                        settings,
-                        pub_cfg,
-                        ff_bin_cfg,
-                    ));
-                }
-            }
-        }
     });
 
     Ok(())
@@ -1355,6 +1442,7 @@ async fn retry_failed_jobs(
             |msg| {
                 let _ = app_log.emit("transfer-log", msg);
             },
+            |_, _| {},
         );
         let _ = app_log.emit(
             "transfer-log",
