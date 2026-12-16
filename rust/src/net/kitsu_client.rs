@@ -261,7 +261,7 @@ pub async fn probe_sso_session() -> Option<KitsuSessionInfo> {
         .unwrap_or_else(|_| "http://127.0.0.1:47900/api/kitsu/session".into());
     if let Ok(client) = Client::builder()
         .no_proxy()
-        .timeout(Duration::from_millis(250))
+        .timeout(Duration::from_millis(900))
         .build()
     {
         if let Ok(resp) = client.get(&session_url).send().await {

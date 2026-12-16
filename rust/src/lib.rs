@@ -11,16 +11,17 @@ use crate::core::theme_sync::{read_shared_theme, start_theme_watcher, SharedThem
 use crate::engine::copy_engine::{execute_copy_jobs, TransferControl};
 use crate::engine::qc_inspector::inspect_sequence_qc;
 use crate::engine::scanner::{
-    allowed_extensions, build_jobs, dailies_folder_name, destination_base, folder_files_matching,
-    get_free_space_bytes, preflight_dry_run, run_dest_check, run_radar, scan_shots,
+    allowed_extensions, build_jobs, dailies_folder_name, destination_base, find_first_matching_dir,
+    folder_files_matching, get_free_space_bytes, preflight_dry_run, run_dest_check, run_radar,
+    scan_shots, ShotIndex,
 };
 use crate::engine::shot_import::{
     extract_shots_from_image, extract_shots_from_image_gemini, parse_csv_file, parse_excel_file,
-    parse_shots_from_text, ImportedShot,
+    parse_nuke_write_shots, parse_shots_from_text, ImportedShot,
 };
 use crate::net::kitsu_client::{
-    filter_shots_quick_fetch, probe_sso_session, KitsuApi, KitsuCommentItem, KitsuNamedItem,
-    KitsuPerson, KitsuProject, KitsuSessionInfo, KitsuShotRecord, KitsuTaskStatus,
+    filter_shots_quick_fetch, normalize_api_url, probe_sso_session, KitsuApi, KitsuCommentItem,
+    KitsuNamedItem, KitsuPerson, KitsuProject, KitsuSessionInfo, KitsuShotRecord, KitsuTaskStatus,
 };
 use crate::net::media_bridge::{
     capture_first_frame_jpg, discover_openrv_executables, find_ffmpeg, launch_openrv,
@@ -115,7 +116,27 @@ async fn store_kitsu_session(state: &State<'_, AppState>, sess: KitsuSessionInfo
 async fn get_initial_state(state: State<'_, AppState>) -> Result<InitialStatePayload, String> {
     let session = load_session();
     let theme = read_shared_theme();
-    let kitsu_session = probe_sso_session().await;
+    let mut kitsu_session = probe_sso_session().await;
+    if kitsu_session.is_none()
+        && !session.kitsu_url.trim().is_empty()
+        && !session.kitsu_token.trim().is_empty()
+    {
+        kitsu_session = Some(KitsuSessionInfo {
+            authenticated: true,
+            api_url: normalize_api_url(&session.kitsu_url),
+            token: session.kitsu_token.clone(),
+            refresh_token: session.kitsu_refresh_token.clone(),
+            user_id: session.kitsu_user_id.clone(),
+            user_name: if session.kitsu_user_name.trim().is_empty() {
+                "Kitsu User".into()
+            } else {
+                session.kitsu_user_name.clone()
+            },
+            verify_ssl: session.kitsu_verify_ssl,
+            active_project_id: session.kitsu_project_id.clone(),
+            active_project_name: session.kitsu_project_name.clone(),
+        });
+    }
     if let Some(ref ks) = kitsu_session {
         store_kitsu_session(&state, ks.clone()).await;
     }
@@ -352,15 +373,18 @@ async fn publish_shots_to_kitsu(
     let ffmpeg_opt = find_ffmpeg(&ff_bin_cfg);
 
     let mut k_name_map: HashMap<String, String> = HashMap::new();
+    let mut k_names: Vec<String> = Vec::new();
     if let Ok(kshots) = kitsu_api
         .get_shots_enriched(&mut ks, &pub_cfg.project_id, None, None, false, false)
         .await
     {
         for k in kshots {
             k_name_map.insert(k.name.trim().to_ascii_lowercase(), k.id);
+            k_names.push(k.name);
         }
     }
 
+    let k_index = Arc::new(ShotIndex::new(&k_names));
     let name_map_arc = Arc::new(k_name_map);
     let targets_arc = Arc::new(targets);
     let sem = Arc::new(tokio::sync::Semaphore::new(2));
@@ -380,6 +404,7 @@ async fn publish_shots_to_kitsu(
         let dailies_c = dailies.clone();
         let ff_c = ffmpeg_opt.clone();
         let nmap_c = name_map_arc.clone();
+        let kidx_c = k_index.clone();
         let targets_c = targets_arc.clone();
         let proj_id = pub_cfg.project_id.clone();
         let upload_mp4 = pub_cfg.upload_mp4;
@@ -421,6 +446,12 @@ async fn publish_shots_to_kitsu(
                 nmap_c
                     .get(&shot.name.trim().to_ascii_lowercase())
                     .cloned()
+                    .or_else(|| {
+                        let hits = kidx_c.match_folder(&shot.name);
+                        hits.first()
+                            .and_then(|h| nmap_c.get(&h.trim().to_ascii_lowercase()))
+                            .cloned()
+                    })
                     .unwrap_or_default()
             };
             if shot_id.is_empty() {
@@ -814,6 +845,8 @@ async fn kitsu_sync_shots(
     let persons = state.kitsu_api.list_persons(&mut sess).await;
     store_kitsu_session(&state, sess).await;
 
+    let k_names: Vec<String> = kshots.iter().map(|k| k.name.clone()).collect();
+    let k_index = ShotIndex::new(&k_names);
     let by_name: HashMap<String, KitsuShotRecord> = kshots
         .into_iter()
         .map(|k| (k.name.trim().to_ascii_lowercase(), k))
@@ -821,7 +854,12 @@ async fn kitsu_sync_shots(
 
     let mut matched_count = 0usize;
     for s in &mut shots {
-        if let Some(ks) = by_name.get(&s.name.trim().to_ascii_lowercase()) {
+        let matched_rec = by_name.get(&s.name.trim().to_ascii_lowercase()).or_else(|| {
+            let hits = k_index.match_folder(&s.name);
+            hits.first()
+                .and_then(|h| by_name.get(&h.trim().to_ascii_lowercase()))
+        });
+        if let Some(ks) = matched_rec {
             matched_count += 1;
             s.kitsu_shot_id = ks.id.clone();
             if s.frames.is_none() {
@@ -1057,16 +1095,7 @@ async fn compute_path_previews(
         }
 
         if found_dir.is_none() && !cf_str.is_empty() && cf.is_dir() && !shot_name.is_empty() {
-            let key = shot_name.to_ascii_lowercase();
-            for e in walkdir::WalkDir::new(&cf).max_depth(3).into_iter().flatten() {
-                if e.file_type().is_dir() {
-                    let dn = e.file_name().to_string_lossy().to_ascii_lowercase();
-                    if dn == key || dn.starts_with(&format!("{key}_")) || dn.starts_with(&format!("{key}-")) {
-                        found_dir = Some(e.into_path());
-                        break;
-                    }
-                }
-            }
+            found_dir = find_first_matching_dir(&cf, &shot_name);
             if found_dir.is_none() {
                 copy_warn = format!("Folder for {shot_name} not found in COPY FROM");
             }
@@ -1457,20 +1486,53 @@ fn start_ipc_server(app: AppHandle) {
                                 let shots: Vec<Shot> = arr
                                     .iter()
                                     .filter_map(|item| {
-                                        let name = item
+                                        let out_path = item
+                                            .get("output_path")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
+                                            .trim();
+                                        let mut parsed_name = String::new();
+                                        let mut parsed_seq = String::new();
+                                        let mut parsed_ver = String::new();
+                                        let mut parsed_dept = String::new();
+                                        if !out_path.is_empty() {
+                                            let fake_write = format!("Write {{\n file \"{out_path}\"\n}}");
+                                            if let Some(first) = parse_nuke_write_shots(&fake_write).into_iter().next() {
+                                                parsed_name = first.name;
+                                                parsed_seq = first.seq;
+                                                parsed_ver = first.version;
+                                                parsed_dept = first.dept;
+                                            }
+                                        }
+                                        let raw_name = item
                                             .get("shot_name")
                                             .or_else(|| item.get("name"))
-                                            .and_then(|v| v.as_str())?
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
                                             .trim()
                                             .to_string();
+                                        let name = if !parsed_name.is_empty() { parsed_name } else { raw_name };
                                         if name.is_empty() {
                                             return None;
                                         }
+                                        let seq = item
+                                            .get("seq")
+                                            .and_then(|v| v.as_str())
+                                            .filter(|s| !s.trim().is_empty())
+                                            .map(|s| s.to_string())
+                                            .unwrap_or(parsed_seq);
+                                        let hint_version = if !parsed_ver.is_empty() && !parsed_dept.is_empty() && !parsed_ver.contains(&parsed_dept) {
+                                            format!("{parsed_ver}-{parsed_dept}")
+                                        } else {
+                                            parsed_ver
+                                        };
                                         Some(Shot {
                                             id: Uuid::new_v4().to_string()[..8].to_string(),
                                             name,
-                                            seq: item.get("seq").and_then(|v| v.as_str()).unwrap_or("").into(),
+                                            seq,
                                             frames: item.get("frames").and_then(|v| v.as_i64()),
+                                            dept: parsed_dept,
+                                            hint_version,
                                             source: "IPC".into(),
                                             selected: true,
                                             ..Default::default()

@@ -26,6 +26,152 @@ fn frame_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(\d+)\.[^.]+$").unwrap())
 }
 
+fn reel_token_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^r\d+$").unwrap())
+}
+
+fn num_token_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^(\d+)(\.\d+)?([a-z]?)$").unwrap())
+}
+
+fn token_split_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"[_\-\s]+").unwrap())
+}
+
+/// Tokenize a shot or folder name for matching (ported from Python `name_tokens`).
+/// - Splits on `_`, `-`, and whitespace
+/// - `strict=false` strips leading zeros on numbers (`090` == `0090`)
+/// - Merges trailing single letter after number (`01_A` -> `1a`)
+/// - `keep_reel=false` drops reel tag at index 1 (`HHCC_R1_SC04_020` -> `HHCC_SC04_020`)
+pub fn name_tokens(name: &str, keep_reel: bool, strict: bool) -> Vec<String> {
+    let raw: Vec<String> = token_split_re()
+        .split(&name.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    let mut tokens: Vec<String> = Vec::with_capacity(raw.len());
+    for (i, mut tok) in raw.iter().cloned().enumerate() {
+        if i == 1
+            && !keep_reel
+            && reel_token_re().is_match(&tok)
+            && raw
+                .first()
+                .map_or(false, |r| !r.is_empty() && r.chars().all(|c| c.is_ascii_alphabetic()))
+        {
+            continue;
+        }
+        if !strict {
+            if let Some(cap) = num_token_re().captures(&tok) {
+                let n = cap
+                    .get(1)
+                    .and_then(|m| m.as_str().parse::<u64>().ok())
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| cap[1].to_string());
+                let dec = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+                let suf = cap.get(3).map(|m| m.as_str()).unwrap_or("");
+                tok = format!("{n}{dec}{suf}");
+            }
+        }
+        if tok.len() == 1
+            && tok.chars().all(|c| c.is_ascii_alphabetic())
+            && tokens.last().map_or(false, |prev| {
+                !prev.is_empty()
+                    && prev
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c == '.')
+            })
+        {
+            if let Some(last) = tokens.last_mut() {
+                last.push_str(&tok);
+                continue;
+            }
+        }
+        tokens.push(tok);
+    }
+    tokens
+}
+
+pub struct ShotIndex {
+    tables: HashMap<(bool, bool), HashMap<Vec<String>, Vec<String>>>,
+}
+
+impl ShotIndex {
+    pub fn new(names: &[String]) -> Self {
+        let mut tables = HashMap::new();
+        for strict in [true, false] {
+            for keep_reel in [true, false] {
+                let mut table: HashMap<Vec<String>, Vec<String>> = HashMap::new();
+                for name in names {
+                    let key = name_tokens(name, keep_reel, strict);
+                    if !key.is_empty() {
+                        table.entry(key).or_default().push(name.clone());
+                    }
+                }
+                tables.insert((strict, keep_reel), table);
+            }
+        }
+        Self { tables }
+    }
+
+    pub fn match_folder(&self, folder_name: &str) -> Vec<String> {
+        let mut hits: Vec<(usize, bool, String)> = Vec::new();
+        for strict in [true, false] {
+            for keep_reel in [true, false] {
+                let tokens = name_tokens(folder_name, keep_reel, strict);
+                if let Some(table) = self.tables.get(&(strict, keep_reel)) {
+                    for k in 1..=tokens.len() {
+                        if let Some(found) = table.get(&tokens[..k]) {
+                            if !keep_reel && found.len() != 1 {
+                                continue;
+                            }
+                            for shot in found {
+                                hits.push((k, strict, shot.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if hits.is_empty() {
+            return Vec::new();
+        }
+        let best_k = hits.iter().map(|h| h.0).max().unwrap_or(0);
+        let best_strict = hits
+            .iter()
+            .filter(|h| h.0 == best_k)
+            .map(|h| h.1)
+            .max()
+            .unwrap_or(false);
+        let mut out: Vec<String> = hits
+            .into_iter()
+            .filter(|h| h.0 == best_k && h.1 == best_strict)
+            .map(|h| h.2)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+pub fn find_first_matching_dir(copy_from: &Path, shot_name: &str) -> Option<PathBuf> {
+    if !copy_from.is_dir() || shot_name.trim().is_empty() {
+        return None;
+    }
+    let idx = ShotIndex::new(&[shot_name.to_string()]);
+    for entry in WalkDir::new(copy_from).follow_links(false).into_iter().flatten() {
+        if entry.file_type().is_dir() && entry.path() != copy_from {
+            let dname = entry.file_name().to_string_lossy();
+            if !is_system_file(&dname) && !idx.match_folder(&dname).is_empty() {
+                return Some(entry.into_path());
+            }
+        }
+    }
+    None
+}
+
 pub fn allowed_extensions(scan_types: &[String]) -> HashSet<String> {
     let mut exts = HashSet::new();
     for t in scan_types {
@@ -165,39 +311,49 @@ pub fn scan_shots(shots: &mut [Shot], settings: &ScanSettings) -> Result<(), Str
     let exts = allowed_extensions(&settings.scan_types);
     let dailies = dailies_folder_name(settings.dailies);
 
-    // Index all directories under copy_from once
-    let all_dirs: Vec<PathBuf> = WalkDir::new(&copy_from)
+    // Index all directories under copy_from once using ShotIndex (full depth)
+    let unique_names: Vec<String> = {
+        let mut seen = HashSet::new();
+        shots
+            .iter()
+            .filter_map(|s| {
+                let n = s.name.trim().to_string();
+                if n.is_empty() || !seen.insert(n.clone()) {
+                    None
+                } else {
+                    Some(n)
+                }
+            })
+            .collect()
+    };
+    let shot_index = ShotIndex::new(&unique_names);
+    let mut matches_by_shot: HashMap<String, Vec<PathBuf>> = HashMap::new();
+
+    for entry in WalkDir::new(&copy_from)
         .follow_links(false)
         .into_iter()
+        .filter_entry(|e| !is_system_file(&e.file_name().to_string_lossy()))
         .flatten()
-        .filter(|e| e.file_type().is_dir())
-        .map(|e| e.into_path())
-        .collect();
-
-    let mut dir_map: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    for d in &all_dirs {
-        if let Some(name) = d.file_name().and_then(|n| n.to_str()) {
-            dir_map
-                .entry(name.to_ascii_lowercase())
-                .or_default()
-                .push(d.clone());
+    {
+        if entry.file_type().is_dir() && entry.path() != copy_from.as_path() {
+            let dname = entry.file_name().to_string_lossy();
+            let matched = shot_index.match_folder(&dname);
+            if !matched.is_empty() {
+                let full = entry.into_path();
+                for sname in matched {
+                    matches_by_shot.entry(sname).or_default().push(full.clone());
+                }
+            }
         }
     }
 
     // Parallel scan per shot
     shots.par_iter_mut().for_each(|shot| {
-        let shot_key = shot.name.trim().to_ascii_lowercase();
-        let mut candidate_dirs: Vec<PathBuf> = Vec::new();
-
-        // Exact directory match or prefix match without per-iteration format! allocations
-        for (dname, paths) in &dir_map {
-            if dname == &shot_key
-                || (dname.starts_with(&shot_key)
-                    && matches!(dname.as_bytes().get(shot_key.len()), Some(b'_' | b'-')))
-            {
-                candidate_dirs.extend(paths.iter().cloned());
-            }
-        }
+        let shot_key = shot.name.trim().to_string();
+        let candidate_dirs = matches_by_shot
+            .get(&shot_key)
+            .cloned()
+            .unwrap_or_default();
 
         // Expand into child folders containing sequences / versions / PL variants (cached)
         let mut leaf_files_cache: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
@@ -547,7 +703,12 @@ pub fn run_radar(settings: &ScanSettings) -> Result<Vec<RadarItem>, String> {
     let exts = allowed_extensions(&settings.scan_types);
     let mut items = Vec::new();
 
-    for entry in WalkDir::new(&copy_from).max_depth(4).into_iter().flatten() {
+    for entry in WalkDir::new(&copy_from)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| !is_system_file(&e.file_name().to_string_lossy()))
+        .flatten()
+    {
         if !entry.file_type().is_dir() {
             continue;
         }
@@ -611,4 +772,64 @@ pub fn run_dest_check(paste_to: &str, scan_types: &[String]) -> Result<Vec<Strin
         }
     }
     Ok(issues)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_shot_index_and_deep_folder_scan() {
+        let tmp = std::env::temp_dir().join("dkt_scanner_deep_test");
+        let _ = fs::remove_dir_all(&tmp);
+        let v3 = tmp
+            .join("FILM")
+            .join("R4_SC14")
+            .join("HHCC_SC14_090")
+            .join("HHCC_SC14_090_Tom_comp_v03");
+        fs::create_dir_all(&v3).unwrap();
+        for i in 1..=3 {
+            fs::write(v3.join(format!("HHCC_SC14_090_Tom_comp_v03.{i:04}.exr")), b"\x76\x2f\x31\x01rest").unwrap();
+        }
+
+        // Prefix trap + reel tag + hyphen/underscore matching
+        let idx = ShotIndex::new(&[
+            "HHCC_SC14_090_Tom-comp".into(),
+            "HHCC_SC04_020".into(),
+            "HHCC_SC04_0200".into(),
+        ]);
+        assert_eq!(
+            idx.match_folder("HHCC_SC14_090_Tom_comp_v03"),
+            vec!["HHCC_SC14_090_Tom-comp".to_string()]
+        );
+        assert_eq!(
+            idx.match_folder("HHCC_R1_SC04_020_Tom_comp_v02"),
+            vec!["HHCC_SC04_020".to_string()]
+        );
+        assert!(idx.match_folder("HHCC_SC04_0200").contains(&"HHCC_SC04_0200".to_string()));
+        assert!(!idx.match_folder("HHCC_SC04_0200").contains(&"HHCC_SC04_020".to_string()));
+
+        // Deep scan from root (`FROM VFX` equivalent) must find depth-4 folder
+        let mut shots = vec![Shot {
+            id: "1".into(),
+            name: "HHCC_SC14_090_Tom-comp".into(),
+            frames: Some(3),
+            selected: true,
+            ..Default::default()
+        }];
+        let settings = ScanSettings {
+            copy_from: tmp.to_string_lossy().into(),
+            paste_to: tmp.join("DST").to_string_lossy().into(),
+            deep_qc: false,
+            scan_types: vec!["EXR".into()],
+            ..Default::default()
+        };
+        scan_shots(&mut shots, &settings).unwrap();
+        let sc = shots[0].scan.as_ref().expect("scan result");
+        assert_eq!(sc.found, 3);
+        assert!(sc.version_text.contains("v03"), "{}", sc.version_text);
+        assert!(find_first_matching_dir(&tmp, "HHCC_SC14_090_Tom-comp").is_some());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

@@ -88,6 +88,12 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-16]
+  - **Version 2.16:**
+    - **Deep Subfolder Scanning & `ShotIndex` Parity (`scanner.rs`, `lib.rs`):** ported Python's `name_tokens()` + `ShotIndex` into Rust (`_` / `-` / space tokenization, leading-zero normalization, optional reel tag, longest-match tie-breaker) and removed the `max_depth(3)` / `max_depth(4)` caps in `compute_path_previews()` and `run_radar()`. Shots in nested paths (e.g. `FROM VFX/FILM/R4_SC14/HHCC_SC14_090/HHCC_SC14_090_Tom_comp_v03`) now match cleanly even when named `HHCC_SC14_090_Tom-comp`.
+    - **IPC `output_path` Parsing & Kitsu `ShotIndex` Fallback:** `start_ipc_server()` now parses `output_path` via `parse_nuke_write_shots()` (matching Python's `add_external_shots()`), and `kitsu_sync_shots()` / `publish_shots_to_kitsu()` fall back to `ShotIndex` matching.
+    - **Persistent Kitsu Session & All Settings (`profile_manager.rs`, `lib.rs`, `app.js`):** saved `kitsu_token`, `kitsu_refresh_token`, `kitsu_user_id`, `kitsu_user_name`, and `kitsu_email` in `session.json` + restored them in `get_initial_state()` so Kitsu no longer logs out between launches; increased `probe_sso_session()` timeout to `900ms` and flushed session on `beforeunload`.
+
 - [26-12-15]
   - **Version 2.15:**
     - **Rust Performance Turbocharge (`copy_engine.rs`, `scanner.rs`, `kitsu_client.rs`, `media_bridge.rs`, `app.js`):** upgraded I/O buffer to thread-local reusable `4 MB` (`IO_BUF`), implemented **Read-Once Write-Twice Mirror** (halving source NAS reads), pre-created destination directories once, replaced per-thread rate throttling with a shared `GlobalRateLimiter`, batched destination `read_dir` checks, replaced PowerShell disk-free spawn with native Win32 `GetDiskFreeSpaceExW`, parallelized Kitsu API fetches via `tokio::join!` and 2-worker concurrent `publish_shots_to_kitsu` with `-apply_trc iec61966_2_1` EXR color accuracy, optimized `renderShots()` via `DocumentFragment` + `syncRowSelection()`, and added **`RUN_RUST_RELEASE.bat`**.

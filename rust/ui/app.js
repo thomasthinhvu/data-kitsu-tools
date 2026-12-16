@@ -431,6 +431,7 @@ function applyProfileToSession(prof) {
     hash_kind: prof.hash_kind || "crc32",
     auto_threads: prof.auto_threads !== false,
     threads: prof.threads || 8,
+    bandwidth_mb_s: prof.bandwidth_mb_s ?? state.session.bandwidth_mb_s ?? 0,
     kitsu_project_id: prof.kitsu_project_id || state.session.kitsu_project_id,
     kitsu_project_name: prof.kitsu_project_name || state.session.kitsu_project_name,
     quick_fetch_task: prof.quick_fetch_task || "",
@@ -1422,16 +1423,34 @@ async function openKitsuBrowserModal() {
             totp: $("kbTotp").value.trim(),
             verifySsl,
           });
-      state.session.kitsu_url = host;
+      state.session.kitsu_url = state.kitsu?.api_url || host;
       state.session.kitsu_verify_ssl = verifySsl;
+      state.session.kitsu_token = state.kitsu?.token || "";
+      state.session.kitsu_refresh_token = state.kitsu?.refresh_token || "";
+      state.session.kitsu_user_id = state.kitsu?.user_id || "";
+      state.session.kitsu_user_name = state.kitsu?.user_name || "";
+      if (!isTok) state.session.kitsu_email = $("kbEmail").value.trim();
       $("kbStatus").textContent = `Connected as ${state.kitsu.user_name}`;
       updateKitsuBadges();
+      await persistSession();
       await populateProjects();
     } catch (e) {
       $("kbStatus").textContent = String(e);
     }
   };
-  $("kbLogout").onclick = async () => { await invoke("kitsu_logout"); state.kitsu = null; $("kbStatus").textContent = "Not connected"; updateKitsuBadges(); };
+  $("kbLogout").onclick = async () => {
+    await invoke("kitsu_logout");
+    state.kitsu = null;
+    if (state.session) {
+      state.session.kitsu_token = "";
+      state.session.kitsu_refresh_token = "";
+      state.session.kitsu_user_id = "";
+      state.session.kitsu_user_name = "";
+      await persistSession();
+    }
+    $("kbStatus").textContent = "Not connected";
+    updateKitsuBadges();
+  };
   $("kbClosed").onchange = populateProjects;
   $("kbRefreshProj").onclick = populateProjects;
   $("kbProj").onchange = onProjectChanged;
@@ -1614,7 +1633,7 @@ async function openInfoModal() {
          <button id="btnCopyWallet" class="btn-sm">Copy</button>
        </div>
        <div class="kitsu-row-inline" style="justify-content:space-between;margin-top:4px">
-         <span id="lblUpdateStatus">Current version: 2.14</span>
+         <span id="lblUpdateStatus">Current version: 2.16</span>
          <button id="btnCheckUpdate" class="btn-sm">Check for update</button>
        </div>
      </div>
@@ -1676,6 +1695,18 @@ async function runQuickFetch(replace) {
 async function init() {
   const initData = await invoke("get_initial_state");
   state.kitsu = initData.kitsu_session || null;
+  if (state.kitsu?.authenticated && initData.session) {
+    Object.assign(initData.session, {
+      kitsu_url: state.kitsu.api_url || initData.session.kitsu_url || "",
+      kitsu_verify_ssl: !!state.kitsu.verify_ssl,
+      kitsu_token: state.kitsu.token || initData.session.kitsu_token || "",
+      kitsu_refresh_token: state.kitsu.refresh_token || initData.session.kitsu_refresh_token || "",
+      kitsu_user_id: state.kitsu.user_id || initData.session.kitsu_user_id || "",
+      kitsu_user_name: state.kitsu.user_name || initData.session.kitsu_user_name || "",
+      kitsu_project_id: state.kitsu.active_project_id || initData.session.kitsu_project_id || "",
+      kitsu_project_name: state.kitsu.active_project_name || initData.session.kitsu_project_name || "",
+    });
+  }
   populateUiFromSession(initData.session);
   $("lblFreeSpace").textContent = initData.free_space_text || "";
 
@@ -1684,8 +1715,15 @@ async function init() {
     renderShots();
     logLine(`Previous session restored: ${state.shots.length} shot(s).`);
   } else {
-    logLine("Data Kitsu Tools 2.13 (Rust + Tauri v2) ready.");
+    logLine("Data Kitsu Tools 2.16 (Rust + Tauri v2) ready.");
   }
+
+  window.addEventListener("beforeunload", () => {
+    syncUiToSession();
+    if (state.session) {
+      invoke("save_session_state", { session: state.session }).catch(() => {});
+    }
+  });
 
   if (state.kitsu?.authenticated && state.session?.kitsu_project_id) {
     refreshKitsuProjectMeta(state.session.kitsu_project_id, false);

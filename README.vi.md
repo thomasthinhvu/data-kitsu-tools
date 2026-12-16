@@ -96,6 +96,12 @@ python3 data_kitsu_tools.py
 
 ## My Modification update
 
+- [26-12-16]
+  - **Version 2.16:**
+    - **Quét thư mục lồng sâu & port `ShotIndex` chuẩn bản Python (`scanner.rs`, `lib.rs`):** port trọn vẹn `name_tokens()` + `ShotIndex` sang Rust (tách `_`/`-`/space, bỏ số `0` đầu, bỏ qua reel tag, ưu tiên longest match) và gỡ giới hạn `max_depth(3)` / `max_depth(4)` ở `compute_path_previews()` và `run_radar()`. Các shot nằm sâu nhiều tầng (VD: `FROM VFX/FILM/R4_SC14/HHCC_SC14_090/HHCC_SC14_090_Tom_comp_v03`) giờ nhận diện chính xác dù tên shot là `HHCC_SC14_090_Tom-comp`.
+    - **Parse `output_path` từ IPC & Fallback `ShotIndex` cho Kitsu:** `start_ipc_server()` tự tách tên shot sạch + `seq` + `dept` + `hint_version` từ `output_path` qua `parse_nuke_write_shots()`, đồng thời `kitsu_sync_shots()` và `publish_shots_to_kitsu()` dùng `ShotIndex` fallback khi tên có hậu tố.
+    - **Giữ đăng nhập Kitsu & toàn bộ Settings qua mỗi phiên mở (`profile_manager.rs`, `lib.rs`, `app.js`):** lưu `kitsu_token`, `kitsu_refresh_token`, `kitsu_user_id`, `kitsu_user_name`, `kitsu_email` vào `session.json` và tự khôi phục trong `get_initial_state()` để Kitsu không bị văng mỗi lần mở lại app; tăng timeout SSO lên `900ms` và lưu session khi đóng cửa sổ (`beforeunload`).
+
 - [26-12-15]
   - **Version 2.15:**
     - **Tối ưu hiệu suất toàn diện bản Rust (`copy_engine.rs`, `scanner.rs`, `kitsu_client.rs`, `media_bridge.rs`, `app.js`):** dùng buffer `4 MB` tái sử dụng theo thread (`IO_BUF`), **Read-Once Write-Twice Mirror** giảm 50% lượt đọc NAS, tạo sẵn thư mục đích 1 lần, **Global Token-Bucket Bandwidth Limiter**, gộp kiểm tra file đích theo batch, dùng trực tiếp Win32 `GetDiskFreeSpaceExW` thay vì spawn PowerShell, gọi API Kitsu song song bằng `tokio::join!`, publish MP4 song song 2 luồng chuẩn màu EXR (`-apply_trc iec61966_2_1`), tối ưu DOM `renderShots()` bằng `DocumentFragment` + `syncRowSelection()`, và thêm **`RUN_RUST_RELEASE.bat`**.
