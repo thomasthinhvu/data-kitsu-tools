@@ -303,6 +303,69 @@ pub fn parse_shots_from_table(rows: &[Vec<String>], source_label: &str) -> Vec<I
     out
 }
 
+pub fn parse_media_file_path(path: &Path) -> Option<ImportedShot> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(
+        ext.as_str(),
+        "mov" | "mp4" | "mxf" | "avi" | "mkv" | "exr" | "dpx" | "tif" | "tiff" | "jpg" | "jpeg" | "png"
+    ) {
+        return None;
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str())?.trim();
+    if stem.is_empty() {
+        return None;
+    }
+    // Strip trailing frame number token for image sequences (e.g. shot_v01.1001 or shot_v01_%04d)
+    let clean_stem = if matches!(ext.as_str(), "exr" | "dpx" | "tif" | "tiff" | "jpg" | "jpeg" | "png") {
+        stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '_' || c == '%')
+    } else {
+        stem
+    };
+    let ver = nuke_ver_dir_re()
+        .captures(clean_stem)
+        .and_then(|c| c.get(1))
+        .map(|m| format!("v{}", m.as_str()))
+        .unwrap_or_default();
+    let low = clean_stem.to_ascii_lowercase();
+    let dept = if low.contains("prep") {
+        "prep".into()
+    } else if low.contains("comp") {
+        "comp".into()
+    } else {
+        String::new()
+    };
+    let name = generic_shot_re()
+        .captures(clean_stem)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| clean_stem.to_string());
+    let seq = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|s| nuke_seq_dir_re().is_match(s))
+        .unwrap_or("")
+        .to_string();
+    let source = if matches!(ext.as_str(), "mov" | "mp4" | "mxf" | "avi" | "mkv") {
+        "MOV/File".into()
+    } else {
+        "Media/File".into()
+    };
+    Some(ImportedShot {
+        seq,
+        name,
+        frames: None,
+        source,
+        version: ver,
+        dept,
+    })
+}
+
 pub fn parse_shots_from_text(text: &str) -> Vec<ImportedShot> {
     let nuke = parse_nuke_write_shots(text);
     if !nuke.is_empty() {
@@ -312,6 +375,21 @@ pub fn parse_shots_from_text(text: &str) -> Vec<ImportedShot> {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     if lines.is_empty() {
         return Vec::new();
+    }
+
+    // Direct media file paths (e.g. pasted E:\...\HHCC_SC14_0190_comp_v02.mov)
+    let mut media_out = Vec::new();
+    let mut media_seen = HashSet::new();
+    for line in &lines {
+        let trimmed = line.trim().trim_matches('"').trim_matches('\'');
+        if let Some(imp) = parse_media_file_path(Path::new(trimmed)) {
+            if media_seen.insert(imp.name.clone()) {
+                media_out.push(imp);
+            }
+        }
+    }
+    if !media_out.is_empty() {
+        return media_out;
     }
 
     // Detect delimiter

@@ -328,6 +328,7 @@ pub fn scan_shots(shots: &mut [Shot], settings: &ScanSettings) -> Result<(), Str
     };
     let shot_index = ShotIndex::new(&unique_names);
     let mut matches_by_shot: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let mut file_matches_by_shot: HashMap<String, Vec<PathBuf>> = HashMap::new();
 
     for entry in WalkDir::new(&copy_from)
         .follow_links(false)
@@ -344,6 +345,23 @@ pub fn scan_shots(shots: &mut [Shot], settings: &ScanSettings) -> Result<(), Str
                     matches_by_shot.entry(sname).or_default().push(full.clone());
                 }
             }
+        } else if entry.file_type().is_file() {
+            let p = entry.path();
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| format!(".{}", s.to_ascii_lowercase()))
+                .unwrap_or_default();
+            if exts.contains(&ext) {
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let matched = shot_index.match_folder(stem);
+                if !matched.is_empty() {
+                    let full = entry.into_path();
+                    for sname in matched {
+                        file_matches_by_shot.entry(sname).or_default().push(full.clone());
+                    }
+                }
+            }
         }
     }
 
@@ -351,6 +369,10 @@ pub fn scan_shots(shots: &mut [Shot], settings: &ScanSettings) -> Result<(), Str
     shots.par_iter_mut().for_each(|shot| {
         let shot_key = shot.name.trim().to_string();
         let candidate_dirs = matches_by_shot
+            .get(&shot_key)
+            .cloned()
+            .unwrap_or_default();
+        let candidate_files = file_matches_by_shot
             .get(&shot_key)
             .cloned()
             .unwrap_or_default();
@@ -373,6 +395,11 @@ pub fn scan_shots(shots: &mut [Shot], settings: &ScanSettings) -> Result<(), Str
                     }
                 }
             }
+        }
+
+        // Also register standalone matching video/media files (e.g. .mov / .mp4 sitting directly in COPY FROM or subfolders)
+        for f in candidate_files {
+            leaf_files_cache.entry(f.clone()).or_insert_with(|| vec![f]);
         }
 
         if leaf_files_cache.is_empty() {
@@ -498,7 +525,12 @@ pub fn scan_shots(shots: &mut [Shot], settings: &ScanSettings) -> Result<(), Str
             }
             all_missing.extend(gaps.iter().copied());
 
-            let (copy_files, copy_file_sizes, total_bytes) = all_copy_files_recursive(&dir);
+            let (copy_files, copy_file_sizes, total_bytes) = if dir.is_file() {
+                let sz = fs::metadata(&dir).map(|m| m.len()).unwrap_or(0);
+                (vec![dir.clone()], vec![sz], sz)
+            } else {
+                all_copy_files_recursive(&dir)
+            };
             units.push(Unit {
                 path: dir,
                 label,
@@ -521,6 +553,13 @@ pub fn scan_shots(shots: &mut [Shot], settings: &ScanSettings) -> Result<(), Str
                 let base = destination_base(u, settings.consistent_path, &copy_from, &paste_to, &dailies);
                 if first_dest.is_empty() {
                     first_dest = base.to_string_lossy().into_owned();
+                }
+                if u.path.is_file() {
+                    if !base.is_file() || !same_size(&u.path, &base) {
+                        all_copied = false;
+                        break;
+                    }
+                    continue;
                 }
                 if u.copy_files.is_empty() || !base.is_dir() {
                     all_copied = false;
@@ -599,9 +638,12 @@ pub fn build_jobs(shots: &[Shot], settings: &ScanSettings) -> Vec<CopyJob> {
                 None
             };
             for (idx, src) in unit.copy_files.iter().enumerate() {
-                let rel = src.strip_prefix(&unit.path).unwrap_or(src);
-                let dst = base.join(rel);
-                let mirror_dst = mirror_base.as_ref().map(|mb| mb.join(rel));
+                let (dst, mirror_dst) = if unit.path.is_file() {
+                    (base.clone(), mirror_base.clone())
+                } else {
+                    let rel = src.strip_prefix(&unit.path).unwrap_or(src);
+                    (base.join(rel), mirror_base.as_ref().map(|mb| mb.join(rel)))
+                };
                 let size_bytes = unit
                     .copy_file_sizes
                     .get(idx)

@@ -158,11 +158,23 @@ pub fn inspect_sequence_qc(files: &[PathBuf], expected_frames: Option<i64>) -> S
     }
 
     let total = files.len();
+    let all_video_containers = total > 0
+        && files.iter().all(|p| {
+            matches!(
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .as_deref(),
+                Some("mov") | Some("mp4") | Some("mxf") | Some("avi") | Some("mkv")
+            )
+        });
+    let frame_count_ok = all_video_containers
+        || expected_frames.map_or(true, |exp| exp <= 0 || total as i64 == exp);
     let healthy = total > 0
         && zero_bytes.is_empty()
         && corrupt.is_empty()
         && missing_frames.is_empty()
-        && expected_frames.map_or(true, |exp| exp <= 0 || total as i64 == exp);
+        && frame_count_ok;
 
     let mut parts = Vec::new();
     if !frame_range.is_empty() {
@@ -179,9 +191,11 @@ pub fn inspect_sequence_qc(files: &[PathBuf], expected_frames: Option<i64>) -> S
         let suffix = if missing_frames.len() > 8 { ", ..." } else { "" };
         parts.push(format!("{} missing [{}{}]", missing_frames.len(), shown.join(", "), suffix));
     }
-    if let Some(exp) = expected_frames {
-        if exp > 0 && total as i64 != exp {
-            parts.push(format!("count {total} != expected {exp}"));
+    if !all_video_containers {
+        if let Some(exp) = expected_frames {
+            if exp > 0 && total as i64 != exp {
+                parts.push(format!("count {total} != expected {exp}"));
+            }
         }
     }
 

@@ -496,11 +496,20 @@ function applyProfileToSession(prof) {
   refreshFreeSpace();
 }
 
+function isVideoOnlyScan(scan) {
+  if (!scan?.units?.length) return false;
+  return scan.units.every((u) => {
+    if (!u.copy_files?.length) return false;
+    return u.copy_files.every((f) => /\.(mov|mp4|mxf|avi|mkv)$/i.test(String(f)));
+  });
+}
+
 function shotCategory(shot) {
   const s = shot.scan;
   if (!s) return "pending";
   if (s.copied && !shot.force_copy) return "done";
   if (s.found === 0) return "missing";
+  if (isVideoOnlyScan(s)) return "ready";
   if (shot.frames && shot.frames > 0 && s.found !== shot.frames) return "mismatch";
   if (s.missing && s.missing.length > 0) return "mismatch";
   return "ready";
@@ -562,6 +571,8 @@ function renderShots() {
       ? "Missing"
       : s.qc_summary
       ? s.qc_summary.slice(0, 22)
+      : isVideoOnlyScan(s)
+      ? "MOV Ready"
       : `${s.found}/${sh.frames || s.found} Ready`;
     const statusText = sh.force_copy ? `${baseStatus} [FORCE]` : baseStatus;
     const framesText = s ? `${s.found}${sh.frames ? " / " + sh.frames : ""}` : sh.frames ?? "-";
@@ -1995,6 +2006,17 @@ async function init() {
   await listen("tauri://drag-drop", async (ev) => {
     const paths = ev.payload?.paths || [];
     if (!paths.length) return;
+    if (!$("inpCopyFrom").value.trim()) {
+      const firstMedia = paths.find((p) => /\.(mov|mp4|mxf|avi|mkv|exr|dpx|tif|tiff)$/i.test(String(p)));
+      if (firstMedia) {
+        const parent = firstMedia.replace(/[/\\][^/\\]+$/, "");
+        if (parent) {
+          $("inpCopyFrom").value = parent;
+          scheduleSessionSave();
+          logLine(`Auto-set COPY FROM: ${parent}`);
+        }
+      }
+    }
     logLine(`Importing ${paths.length} dropped item(s)...`);
     const shots = await invoke("import_shots_from_paths", {
       paths,

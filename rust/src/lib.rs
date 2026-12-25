@@ -17,7 +17,7 @@ use crate::engine::scanner::{
 };
 use crate::engine::shot_import::{
     extract_shots_from_image, extract_shots_from_image_gemini, parse_csv_file, parse_excel_file,
-    parse_nuke_write_shots, parse_shots_from_text, ImportedShot,
+    parse_media_file_path, parse_nuke_write_shots, parse_shots_from_text, ImportedShot,
 };
 use crate::net::kitsu_client::{
     filter_shots_quick_fetch, normalize_api_url, probe_sso_session, KitsuApi, KitsuCommentItem,
@@ -263,11 +263,16 @@ async fn import_shots_from_paths(
         let parsed = tokio::task::spawn_blocking(move || -> Result<Vec<Shot>, String> {
             let mut local_out = Vec::new();
             if p_clone.is_dir() {
+                let mut seen_names = std::collections::HashSet::new();
                 if let Ok(entries) = std::fs::read_dir(&p_clone) {
                     for e in entries.flatten() {
-                        if e.path().is_dir() {
-                            let name = e.file_name().to_string_lossy().to_string();
-                            if !name.starts_with('.') {
+                        let ep = e.path();
+                        let name = e.file_name().to_string_lossy().to_string();
+                        if name.starts_with('.') {
+                            continue;
+                        }
+                        if ep.is_dir() {
+                            if seen_names.insert(name.clone()) {
                                 local_out.push(Shot {
                                     id: Uuid::new_v4().to_string()[..8].to_string(),
                                     seq: p_clone
@@ -282,6 +287,19 @@ async fn import_shots_from_paths(
                                     ..Default::default()
                                 });
                             }
+                        } else if ep.is_file() {
+                            let fext = ep
+                                .extension()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            if matches!(fext.as_str(), "mov" | "mp4" | "mxf" | "avi" | "mkv") {
+                                if let Some(imp) = parse_media_file_path(&ep) {
+                                    if seen_names.insert(imp.name.clone()) {
+                                        local_out.push(imported_to_shot(imp));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -293,6 +311,9 @@ async fn import_shots_from_paths(
                 .unwrap_or("")
                 .to_ascii_lowercase();
             let list = match e2.as_str() {
+                "mov" | "mp4" | "mxf" | "avi" | "mkv" | "exr" | "dpx" | "tif" | "tiff" => {
+                    parse_media_file_path(&p_clone).into_iter().collect()
+                }
                 "csv" | "tsv" => parse_csv_file(&p_clone)?,
                 "xlsx" | "xlsm" | "xls" => parse_excel_file(&p_clone)?,
                 "png" | "jpg" | "jpeg" | "bmp" | "webp" => extract_shots_from_image(&p_clone)?,
