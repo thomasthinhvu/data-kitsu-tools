@@ -1,3 +1,14 @@
+# Compiled binaries & build artifacts (use install.bat / install.sh or GitHub Releases)
+rust/target/
+dist_rust/
+node_modules/
+*.exe
+*.msi
+*.dmg
+*.AppImage
+*.deb
+
+# Logs & temp files
 __pycache__/
 *.pyc
 *.part

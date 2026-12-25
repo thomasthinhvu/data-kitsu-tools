@@ -3,10 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Data Kitsu Tools 2.13</title>
+  <title>Data Kitsu Tools 2.18</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <canvas id="hgBezelCanvas" class="hg-bezel-canvas hidden" aria-hidden="true"></canvas>
   <div class="app-shell">
     <!-- Main 2-Column Workspace -->
     <main class="workspace">
@@ -236,19 +237,47 @@
             <button id="btnSettings" class="btn-bot-icon" data-tip="Settings (OpenRV path, Bandwidth, Mirror, Audio, Automation, OCR)">⚙</button>
           </div>
           <div class="telemetry-cards">
-            <div class="tele-card">
-              <div class="tele-label">ACTIVE TIME</div>
-              <div class="tele-row">
-                <div id="lblActivePct" class="tele-val">0 %</div>
-                <div class="tele-bar"><div id="barActivePct" class="tele-fill"></div></div>
+            <div class="tele-card tele-card-active">
+              <div class="tele-head">
+                <span class="tele-title"><i class="tele-dot tele-dot-active"></i>Active Time</span>
+                <span id="lblActiveScale" class="tele-scale">100 %</span>
               </div>
+              <div class="tele-metric">
+                <span id="lblActivePct" class="tele-val">0</span>
+                <span class="tele-unit">%</span>
+              </div>
+              <div id="lblActiveSub" class="tele-sub">Peak: 0 %</div>
+              <svg class="tele-chart" viewBox="0 0 180 26" preserveAspectRatio="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="gradActiveChart" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.28"></stop>
+                    <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.02"></stop>
+                  </linearGradient>
+                </defs>
+                <path id="areaActiveChart" d="M0,25 L180,25 L180,26 L0,26 Z" fill="url(#gradActiveChart)"></path>
+                <path id="lineActiveChart" d="M0,25 L180,25" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"></path>
+              </svg>
             </div>
-            <div class="tele-card">
-              <div class="tele-label">TRANSFER RATE</div>
-              <div class="tele-row">
-                <div id="lblRateMbs" class="tele-val">0.0 MB/s</div>
-                <div class="tele-bar"><div id="barRate" class="tele-fill"></div></div>
+            <div class="tele-card tele-card-rate">
+              <div class="tele-head">
+                <span class="tele-title"><i class="tele-dot tele-dot-rate"></i>Transfer Rate</span>
+                <span id="lblRateScale" class="tele-scale">50 MB/s</span>
               </div>
+              <div class="tele-metric">
+                <span id="lblRateMbs" class="tele-val">0.0</span>
+                <span class="tele-unit">MB/s</span>
+              </div>
+              <div id="lblRateSub" class="tele-sub">Peak: 0.0 MB/s</div>
+              <svg class="tele-chart" viewBox="0 0 180 26" preserveAspectRatio="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="gradRateChart" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#10b981" stop-opacity="0.28"></stop>
+                    <stop offset="100%" stop-color="#10b981" stop-opacity="0.02"></stop>
+                  </linearGradient>
+                </defs>
+                <path id="areaRateChart" d="M0,25 L180,25 L180,26 L0,26 Z" fill="url(#gradRateChart)"></path>
+                <path id="lineRateChart" d="M0,25 L180,25" fill="none" stroke="#10b981" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"></path>
+              </svg>
             </div>
           </div>
         </div>
@@ -283,6 +312,7 @@
     </div>
   </div>
 
+  <script src="hyperglass.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

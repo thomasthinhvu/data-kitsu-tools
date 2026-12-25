@@ -123,6 +123,14 @@ pub struct SessionData {
     pub log_text: String,
     pub sound_enabled: bool,
     pub auto_radar: bool,
+    pub ui_theme: String,
+    pub hg_frost: u8,
+    pub hg_tint: u8,
+    pub hg_refraction: u8,
+    pub hg_saturation: u8,
+    pub hg_surface: u8,
+    pub hg_flat_maximized: bool,
+    pub hg_freeze_behind: bool,
 }
 
 impl Default for SessionData {
@@ -182,6 +190,14 @@ impl Default for SessionData {
             log_text: String::new(),
             sound_enabled: true,
             auto_radar: false,
+            ui_theme: "default".into(),
+            hg_frost: 52,
+            hg_tint: 50,
+            hg_refraction: 67,
+            hg_saturation: 62,
+            hg_surface: 50,
+            hg_flat_maximized: false,
+            hg_freeze_behind: false,
         }
     }
 }

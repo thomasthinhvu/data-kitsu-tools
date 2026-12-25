@@ -1538,15 +1538,19 @@ async function openKitsuBrowserModal() {
   if (state.kitsu?.authenticated) await populateProjects();
 }
 
-// ---------- 3-Tab Settings Modal ----------
+// ---------- 4-Tab Settings Modal ----------
 function openSettingsModal() {
   const s = state.session || {};
+  const hgDefaults = window.HyperGlass?.DEFAULTS || {
+    frost: 52, tint: 50, refraction: 67, saturation: 62, surface: 50, flatMaximized: false, freezeBehind: false,
+  };
   openModal(
     "Settings",
     `<div class="tab-bar">
        <button class="tab-btn active" data-tab="rv">OpenRV &amp; Playback</button>
        <button class="tab-btn" data-tab="copy">Copy Engine &amp; Storage</button>
        <button class="tab-btn" data-tab="auto">Audio, Automation &amp; OCR</button>
+       <button class="tab-btn" data-tab="theme">Appearance (#hg)</button>
      </div>
      <div id="tabRv" class="tab-pane">
        <div class="form-grid">
@@ -1609,6 +1613,43 @@ function openSettingsModal() {
          <span>Gemini OCR Key:</span>
          <input id="setGeminiKey" class="sunken-input" type="password" value="${s.gemini_api_key || ""}" placeholder="Optional Gemini API key for screenshot OCR" />
        </div>
+     </div>
+     <div id="tabTheme" class="tab-pane hidden">
+       <div class="form-grid">
+         <span>UI Theme:</span>
+         <select id="setUiTheme" class="sunken-select">
+           <option value="default" ${(s.ui_theme || "default") === "default" ? "selected" : ""}>Studio Dark (Default)</option>
+           <option value="hyperglass" ${s.ui_theme === "hyperglass" ? "selected" : ""}>HyperGlass (#hg)</option>
+         </select>
+         <span>Frost (Blur):</span>
+         <div class="kitsu-row-inline">
+           <input id="setHgFrost" type="range" min="0" max="100" value="${s.hg_frost ?? hgDefaults.frost}" style="flex:1" />
+           <span id="lblHgFrost" style="width:32px">${s.hg_frost ?? hgDefaults.frost}</span>
+         </div>
+         <span>Tint (Dim/Veil):</span>
+         <div class="kitsu-row-inline">
+           <input id="setHgTint" type="range" min="0" max="100" value="${s.hg_tint ?? hgDefaults.tint}" style="flex:1" />
+           <span id="lblHgTint" style="width:32px">${s.hg_tint ?? hgDefaults.tint}</span>
+         </div>
+         <span>Refraction:</span>
+         <div class="kitsu-row-inline">
+           <input id="setHgRefract" type="range" min="0" max="100" value="${s.hg_refraction ?? hgDefaults.refraction}" style="flex:1" />
+           <span id="lblHgRefract" style="width:32px">${s.hg_refraction ?? hgDefaults.refraction}</span>
+         </div>
+         <span>Saturation:</span>
+         <div class="kitsu-row-inline">
+           <input id="setHgSat" type="range" min="0" max="100" value="${s.hg_saturation ?? hgDefaults.saturation}" style="flex:1" />
+           <span id="lblHgSat" style="width:32px">${s.hg_saturation ?? hgDefaults.saturation}</span>
+         </div>
+         <span>Surface Wash:</span>
+         <div class="kitsu-row-inline">
+           <input id="setHgSurface" type="range" min="0" max="100" value="${s.hg_surface ?? hgDefaults.surface}" style="flex:1" />
+           <span id="lblHgSurface" style="width:32px">${s.hg_surface ?? hgDefaults.surface}</span>
+         </div>
+       </div>
+       <label class="chk-row"><input id="setHgFlat" type="checkbox" ${s.hg_flat_maximized ? "checked" : ""} /><span>Flat when Maximized (disable bezel edge refraction)</span></label>
+       <label class="chk-row"><input id="setHgFreeze" type="checkbox" ${s.hg_freeze_behind ? "checked" : ""} /><span>Freeze Behind (pause WebGL2 redraw when unfocused)</span></label>
+       <div style="margin-top:8px"><button id="btnHgReset" class="btn-sm">Reset #hg Defaults [52, 50, 67, 62, 50]</button></div>
      </div>`,
     [
       {
@@ -1632,12 +1673,27 @@ function openSettingsModal() {
           state.session.quick_start = $("setQuickStart").checked;
           state.session.smart_dept_match = $("setSmartDept").checked;
           state.session.gemini_api_key = $("setGeminiKey").value.trim();
+          state.session.ui_theme = $("setUiTheme").value;
+          state.session.hg_frost = parseInt($("setHgFrost").value, 10);
+          state.session.hg_tint = parseInt($("setHgTint").value, 10);
+          state.session.hg_refraction = parseInt($("setHgRefract").value, 10);
+          state.session.hg_saturation = parseInt($("setHgSat").value, 10);
+          state.session.hg_surface = parseInt($("setHgSurface").value, 10);
+          state.session.hg_flat_maximized = $("setHgFlat").checked;
+          state.session.hg_freeze_behind = $("setHgFreeze").checked;
+          window.HyperGlass?.apply(state.session.ui_theme, window.HyperGlass.readParamsFromSession(state.session));
           setupWatchFolderTimer();
           await persistSession();
           closeModal();
         },
       },
-      { label: "Cancel", onClick: closeModal },
+      {
+        label: "Cancel",
+        onClick: () => {
+          window.HyperGlass?.apply(state.session?.ui_theme || "default", window.HyperGlass.readParamsFromSession(state.session));
+          closeModal();
+        },
+      },
     ]
   );
 
@@ -1648,8 +1704,40 @@ function openSettingsModal() {
       $("tabRv").classList.toggle("hidden", b.dataset.tab !== "rv");
       $("tabCopy").classList.toggle("hidden", b.dataset.tab !== "copy");
       $("tabAuto").classList.toggle("hidden", b.dataset.tab !== "auto");
+      $("tabTheme").classList.toggle("hidden", b.dataset.tab !== "theme");
     };
   });
+  const previewHg = () => {
+    const p = {
+      frost: parseInt($("setHgFrost").value, 10),
+      tint: parseInt($("setHgTint").value, 10),
+      refraction: parseInt($("setHgRefract").value, 10),
+      saturation: parseInt($("setHgSat").value, 10),
+      surface: parseInt($("setHgSurface").value, 10),
+      flatMaximized: $("setHgFlat").checked,
+      freezeBehind: $("setHgFreeze").checked,
+    };
+    $("lblHgFrost").textContent = p.frost;
+    $("lblHgTint").textContent = p.tint;
+    $("lblHgRefract").textContent = p.refraction;
+    $("lblHgSat").textContent = p.saturation;
+    $("lblHgSurface").textContent = p.surface;
+    window.HyperGlass?.apply($("setUiTheme").value, p);
+  };
+  ["setUiTheme", "setHgFrost", "setHgTint", "setHgRefract", "setHgSat", "setHgSurface", "setHgFlat", "setHgFreeze"].forEach((id) => {
+    $(id).oninput = previewHg;
+    $(id).onchange = previewHg;
+  });
+  $("btnHgReset").onclick = () => {
+    $("setHgFrost").value = hgDefaults.frost;
+    $("setHgTint").value = hgDefaults.tint;
+    $("setHgRefract").value = hgDefaults.refraction;
+    $("setHgSat").value = hgDefaults.saturation;
+    $("setHgSurface").value = hgDefaults.surface;
+    $("setHgFlat").checked = false;
+    $("setHgFreeze").checked = false;
+    previewHg();
+  };
   $("setVol").oninput = () => ($("setVolLbl").textContent = `${$("setVol").value}%`);
   $("setTestSfx").onclick = () => playSfx("done", $("setSoundMode").value, parseInt($("setVol").value || "70", 10));
   $("setRvDetect").onclick = async () => {
@@ -1764,6 +1852,10 @@ async function init() {
     });
   }
   populateUiFromSession(initData.session);
+  window.HyperGlass?.apply(
+    initData.session?.ui_theme || "default",
+    window.HyperGlass.readParamsFromSession(initData.session)
+  );
   $("lblFreeSpace").textContent = initData.free_space_text || "";
 
   if (initData.session?.shots?.length) {
@@ -1793,7 +1885,9 @@ async function init() {
     const sh = state.shots.find((s) => s.name === shot_name);
     if (sh && sh.scan && ok) {
       sh.scan.copied = true;
+      sh.force_copy = false;
       renderShots();
+      scheduleSessionSave();
     }
   });
   await listen("kitsu-shot-updated", (ev) => {
@@ -1805,6 +1899,35 @@ async function init() {
       scheduleSessionSave();
     }
   });
+  const TELE_HIST_LEN = 48;
+  const teleState = {
+    activeHist: new Array(TELE_HIST_LEN).fill(0),
+    rateHist: new Array(TELE_HIST_LEN).fill(0),
+    peakActive: 0,
+    peakRate: 0,
+  };
+  function updateTeleChart(lineId, areaId, history, maxVal) {
+    const lineEl = $(lineId);
+    const areaEl = $(areaId);
+    if (!lineEl || !areaEl || !history.length) return;
+    const W = 180;
+    const H = 26;
+    const topPad = 2;
+    const base = H - 1;
+    const spanY = base - topPad;
+    const denom = Math.max(1, maxVal);
+    const step = W / Math.max(1, history.length - 1);
+    const pts = history.map((v, i) => {
+      const clamped = Math.max(0, Math.min(denom, v));
+      const x = (i * step).toFixed(2);
+      const y = (base - (clamped / denom) * spanY).toFixed(2);
+      return [x, y];
+    });
+    const dLine = pts.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x},${y}`).join(" ");
+    const dArea = `${dLine} L${W},${H} L0,${H} Z`;
+    lineEl.setAttribute("d", dLine);
+    areaEl.setAttribute("d", dArea);
+  }
   await listen("transfer-progress", (ev) => {
     const p = ev.payload;
     state.transferRunning = p.running;
@@ -1814,10 +1937,22 @@ async function init() {
     $("btnPause").disabled = !p.running;
     $("btnPause").textContent = p.paused ? "RESUME" : "PAUSE";
     $("btnStop").disabled = !p.running;
-    $("lblActivePct").textContent = `${Math.round(p.active_pct)} %`;
-    $("barActivePct").style.width = `${p.active_pct}%`;
-    $("lblRateMbs").textContent = `${p.rate_mb_s.toFixed(1)} MB/s`;
-    $("barRate").style.width = `${Math.min(100, (p.rate_mb_s / 500) * 100)}%`;
+    const activePct = Math.max(0, Math.min(100, p.active_pct || 0));
+    const rateMbs = Math.max(0, p.rate_mb_s || 0);
+    if (activePct > teleState.peakActive) teleState.peakActive = activePct;
+    if (rateMbs > teleState.peakRate) teleState.peakRate = rateMbs;
+    teleState.activeHist.push(activePct);
+    if (teleState.activeHist.length > TELE_HIST_LEN) teleState.activeHist.shift();
+    teleState.rateHist.push(rateMbs);
+    if (teleState.rateHist.length > TELE_HIST_LEN) teleState.rateHist.shift();
+    const rateScale = Math.max(50, Math.ceil(Math.max(teleState.peakRate, rateMbs) / 50) * 50);
+    $("lblActivePct").textContent = `${Math.round(activePct)}`;
+    if ($("lblActiveSub")) $("lblActiveSub").textContent = `Peak: ${Math.round(teleState.peakActive)} %`;
+    $("lblRateMbs").textContent = `${rateMbs.toFixed(1)}`;
+    if ($("lblRateScale")) $("lblRateScale").textContent = `${rateScale} MB/s`;
+    if ($("lblRateSub")) $("lblRateSub").textContent = `Peak: ${teleState.peakRate.toFixed(1)} MB/s`;
+    updateTeleChart("lineActiveChart", "areaActiveChart", teleState.activeHist, 100);
+    updateTeleChart("lineRateChart", "areaRateChart", teleState.rateHist, rateScale);
     const pctDone = p.total_files > 0 ? Math.min(100, (p.done_files / p.total_files) * 100) : 0;
     if ($("bottomProgressFill")) $("bottomProgressFill").style.width = `${pctDone}%`;
     $("lblStatusCounts").textContent = `${p.done_files} / ${p.total_files} files (${p.skipped_files} skipped, ${p.failed_files} err)${formatEta(p.eta_secs)}`;

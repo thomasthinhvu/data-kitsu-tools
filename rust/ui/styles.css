@@ -441,19 +441,153 @@ legend.panel-title, .panel-title {
   flex-direction: column;
 }
 
-.telemetry-cards { display: flex; gap: 8px; flex: 1; max-width: 400px; }
+.telemetry-cards { display: flex; gap: 8px; flex: 1; max-width: 440px; }
 .tele-card {
   flex: 1;
+  position: relative;
+  overflow: hidden;
   background: var(--bg-panel);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 10px;
+  border-radius: 10px;
+  padding: 7px 11px 18px 11px;
+  min-width: 155px;
 }
-.tele-label { font-size: 10px; font-weight: 700; color: var(--text-secondary); letter-spacing: 0.4px; margin-bottom: 4px; }
-.tele-row { display: flex; align-items: center; gap: 10px; }
-.tele-val { font-size: 16px; font-weight: 700; white-space: nowrap; }
-.tele-bar { flex: 1; height: 2px; background: var(--bg-input); border-radius: 2px; overflow: hidden; }
-.tele-fill { height: 100%; width: 0%; background: var(--accent-selection); transition: width 0.12s; }
+.tele-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.tele-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.tele-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.tele-dot-active { background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, 0.55); }
+.tele-dot-rate { background: #10b981; box-shadow: 0 0 6px rgba(16, 185, 129, 0.55); }
+.tele-scale {
+  font-size: 10px;
+  font-weight: 600;
+  color: #7dd3fc;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tele-metric {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  line-height: 1.1;
+}
+.tele-val {
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tele-unit {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.tele-sub {
+  font-size: 9.5px;
+  color: var(--text-secondary);
+  opacity: 0.78;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.tele-chart {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 26px;
+  display: block;
+  pointer-events: none;
+}
+
+/* =========================================================================
+   HyperGlass (#hg) Theme — transparent chrome + sheer glass_washes hierarchy
+   ========================================================================= */
+.hg-bezel-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 0;
+  pointer-events: none;
+}
+
+html[data-ui-theme="hyperglass"] body {
+  background: #0d1018;
+}
+
+html[data-ui-theme="hyperglass"] .app-shell {
+  position: relative;
+  z-index: 1;
+  background: var(--hg-window-bg, rgba(20, 20, 24, 0.18));
+  backdrop-filter: blur(var(--hg-blur, 10.35px)) brightness(var(--hg-lum, 0.8)) saturate(var(--hg-sat, 2.25));
+  -webkit-backdrop-filter: blur(var(--hg-blur, 10.35px)) brightness(var(--hg-lum, 0.8)) saturate(var(--hg-sat, 2.25));
+}
+
+html[data-ui-theme="hyperglass"] .sidebar,
+html[data-ui-theme="hyperglass"] .profile-bar,
+html[data-ui-theme="hyperglass"] .bottom-bar,
+html[data-ui-theme="hyperglass"] .list-head,
+html[data-ui-theme="hyperglass"] .quick-fetch-bar {
+  background: transparent;
+}
+
+html[data-ui-theme="hyperglass"] .panel-card,
+html[data-ui-theme="hyperglass"] .table-wrap,
+html[data-ui-theme="hyperglass"] .tele-card,
+html[data-ui-theme="hyperglass"] .console-log,
+html[data-ui-theme="hyperglass"] .modal-card {
+  background: var(--hg-card-bg, rgba(28, 22, 24, 0.187));
+  border-color: var(--hg-border, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 0 0 0.5px var(--hg-outline, rgba(0, 0, 0, 0.22));
+}
+
+html[data-ui-theme="hyperglass"] .sunken-input,
+html[data-ui-theme="hyperglass"] .sunken-select,
+html[data-ui-theme="hyperglass"] .sunken-select-sm,
+html[data-ui-theme="hyperglass"] .sunken-input-num,
+html[data-ui-theme="hyperglass"] .sunken-textarea {
+  background: var(--hg-bar-bg, rgba(28, 22, 24, 0.231));
+  border-color: var(--hg-border, rgba(255, 255, 255, 0.14));
+  box-shadow: none;
+}
+
+html[data-ui-theme="hyperglass"] button:not(.btn-accent):not(.btn-scan):not(.btn-start) {
+  background: var(--hg-pill-bg, rgba(255, 255, 255, 0.14));
+  border-color: var(--hg-border, rgba(255, 255, 255, 0.16));
+}
+
+html[data-ui-theme="hyperglass"] button:not(.btn-accent):not(.btn-scan):not(.btn-start):hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+html[data-ui-theme="hyperglass"] .ctx-menu,
+html[data-ui-theme="hyperglass"] .studio-tooltip {
+  background: rgba(18, 20, 28, 0.84);
+  backdrop-filter: blur(14px) saturate(1.8);
+  -webkit-backdrop-filter: blur(14px) saturate(1.8);
+  border-color: rgba(255, 255, 255, 0.16);
+}
 
 /* Console + Full-Width Bottom Progress Bar */
 .console-wrap {
