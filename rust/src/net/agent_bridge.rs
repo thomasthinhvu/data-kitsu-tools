@@ -35,6 +35,65 @@ const APP_NAME: &str = "kitsu_data_tools";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_JOB_LOGS: usize = 300;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_JOBS_RETAINED: usize = 50;
+const MAX_CONCURRENT_CONNS: usize = 16;
+const IO_TIMEOUT_SECS: u64 = 5;
+
+#[derive(Clone)]
+pub struct BridgeLocks {
+    pub scan_active: Arc<AtomicBool>,
+    pub transfer_active: Arc<AtomicBool>,
+    pub transfer_ctrl: Arc<Mutex<Option<TransferControl>>>,
+}
+
+struct FlagGuard(Arc<AtomicBool>);
+impl Drop for FlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn evict_old_jobs(jobs: &JobStore) {
+    if let Ok(mut map) = jobs.lock() {
+        if map.len() <= MAX_JOBS_RETAINED {
+            return;
+        }
+        let mut finished: Vec<(String, String)> = map
+            .iter()
+            .filter(|(_, j)| matches!(j.snapshot.status.as_str(), "done" | "failed" | "cancelled"))
+            .map(|(k, j)| (k.clone(), j.snapshot.created_at.clone()))
+            .collect();
+        finished.sort_by(|a, b| a.1.cmp(&b.1));
+        for (k, _) in finished {
+            if map.len() <= MAX_JOBS_RETAINED {
+                break;
+            }
+            map.remove(&k);
+        }
+    }
+}
+
+pub fn deregister_instance() {
+    let home = personal_agent_home();
+    let path = home.join("instances.json");
+    let raw = match fs::read_to_string(&path) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let mut map: serde_json::Map<String, Value> = match serde_json::from_str(&raw) {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    let my_id = format!("{APP_NAME}-{}", std::process::id());
+    if map.remove(&my_id).is_some() {
+        let tmp = path.with_extension("json.tmp");
+        if let Ok(body) = serde_json::to_string_pretty(&Value::Object(map)) {
+            if fs::write(&tmp, body).is_ok() {
+                let _ = fs::rename(&tmp, &path);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct JobSnapshot {
@@ -212,6 +271,28 @@ fn register_instance_file(home: &Path, entry: &Value) -> Result<(), String> {
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
+    // Prune stale unreachable kitsu_data_tools entries before registering current PID
+    let stale_keys: Vec<String> = map
+        .iter()
+        .filter_map(|(k, v)| {
+            if v.get("app").and_then(|a| a.as_str()) != Some(APP_NAME) {
+                return None;
+            }
+            let port = v.get("port").and_then(|p| p.as_u64()).unwrap_or(0) as u16;
+            if port == 0 {
+                return Some(k.clone());
+            }
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(120)).is_err() {
+                Some(k.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    for k in stale_keys {
+        map.remove(&k);
+    }
     let id = entry
         .get("instance_id")
         .and_then(|v| v.as_str())
@@ -337,7 +418,11 @@ async fn write_json(stream: &mut TcpStream, status: u16, payload: &Value) {
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(IO_TIMEOUT_SECS),
+        stream.write_all(resp.as_bytes()),
+    )
+    .await;
 }
 
 fn query_param<'a>(raw_path: &'a str, key: &str) -> Option<&'a str> {
@@ -357,10 +442,16 @@ async fn handle_request(
     app: AppHandle,
     home: PathBuf,
     jobs: JobStore,
+    locks: BridgeLocks,
 ) {
-    let (method, raw_path, headers, body_bytes) = match read_http_request(&mut stream).await {
-        Ok(r) => r,
-        Err(_) => return,
+    let (method, raw_path, headers, body_bytes) = match tokio::time::timeout(
+        std::time::Duration::from_secs(IO_TIMEOUT_SECS),
+        read_http_request(&mut stream),
+    )
+    .await
+    {
+        Ok(Ok(r)) => r,
+        _ => return,
     };
     let path = raw_path.split('?').next().unwrap_or("/");
 
@@ -370,6 +461,8 @@ async fn handle_request(
             .lock()
             .map(|m| m.values().filter(|j| j.snapshot.status == "running").count())
             .unwrap_or(0);
+        let scan_running = locks.scan_active.load(Ordering::Relaxed);
+        let transfer_running = locks.transfer_active.load(Ordering::Relaxed);
         write_json(
             &mut stream,
             200,
@@ -379,6 +472,11 @@ async fn handle_request(
                 "version": APP_VERSION,
                 "pid": std::process::id(),
                 "active_jobs": active_jobs,
+                "busy": {
+                    "scan_running": scan_running,
+                    "transfer_running": transfer_running,
+                    "active_jobs": active_jobs,
+                },
             }),
         )
         .await;
@@ -441,6 +539,10 @@ async fn handle_request(
                 "shot_count": session.shots.len(),
                 "kitsu_project_id": session.kitsu_project_id,
                 "kitsu_project_name": session.kitsu_project_name,
+                "busy": {
+                    "scan_running": locks.scan_active.load(Ordering::Relaxed),
+                    "transfer_running": locks.transfer_active.load(Ordering::Relaxed),
+                },
             }),
         )
         .await;
@@ -600,6 +702,29 @@ async fn handle_request(
             write_json(&mut stream, code, &err).await;
             return;
         }
+        if locks.transfer_active.load(Ordering::SeqCst)
+            || locks
+                .scan_active
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            write_json(
+                &mut stream,
+                409,
+                &json!({
+                    "ok": false,
+                    "error": "App is busy (scan or transfer already running)",
+                    "busy": {
+                        "scan_running": locks.scan_active.load(Ordering::Relaxed),
+                        "transfer_running": locks.transfer_active.load(Ordering::Relaxed),
+                    },
+                }),
+            )
+            .await;
+            return;
+        }
+        let scan_guard = FlagGuard(locks.scan_active.clone());
+        evict_old_jobs(&jobs);
         let backup_path = backup_session_file(&session_file_path()).ok().flatten();
         let job_id = Uuid::new_v4().to_string()[..12].to_string();
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -629,6 +754,7 @@ async fn handle_request(
         let settings_bg = scan_settings_from_session(&session);
         let app_bg = app.clone();
         tokio::task::spawn_blocking(move || {
+            let _guard = scan_guard;
             push_job_log(&jobs_bg, &jid_bg, format!("Scanning {} shot(s)...", shots_bg.len()));
             match scan_shots(&mut shots_bg, &settings_bg) {
                 Ok(()) => {
@@ -711,10 +837,36 @@ async fn handle_request(
             write_json(&mut stream, code, &err).await;
             return;
         }
+        if locks.scan_active.load(Ordering::SeqCst)
+            || locks
+                .transfer_active
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            write_json(
+                &mut stream,
+                409,
+                &json!({
+                    "ok": false,
+                    "error": "App is busy (scan or transfer already running)",
+                    "busy": {
+                        "scan_running": locks.scan_active.load(Ordering::Relaxed),
+                        "transfer_running": locks.transfer_active.load(Ordering::Relaxed),
+                    },
+                }),
+            )
+            .await;
+            return;
+        }
+        let transfer_guard = FlagGuard(locks.transfer_active.clone());
+        evict_old_jobs(&jobs);
         let backup_path = backup_session_file(&session_file_path()).ok().flatten();
         let copy_jobs = build_jobs(&session.shots, &settings);
         let job_id = Uuid::new_v4().to_string()[..12].to_string();
         let ctrl = TransferControl::default();
+        if let Ok(mut g) = locks.transfer_ctrl.lock() {
+            *g = Some(ctrl.clone());
+        }
         let cancel_flag = ctrl.stop.clone();
         if let Ok(mut map) = jobs.lock() {
             map.insert(
@@ -738,6 +890,7 @@ async fn handle_request(
         }
         let jobs_bg = jobs.clone();
         let jid_bg = job_id.clone();
+        let ctrl_slot = locks.transfer_ctrl.clone();
         let hk = match settings.hash_kind.as_str() {
             "xxhash64" | "xxh64" => HashKind::XxHash64,
             "blake2b" => HashKind::Blake2b,
@@ -751,6 +904,7 @@ async fn handle_request(
             settings.threads.max(1)
         };
         tokio::task::spawn_blocking(move || {
+            let _guard = transfer_guard;
             let jobs_p = jobs_bg.clone();
             let jid_p = jid_bg.clone();
             let jobs_l = jobs_bg.clone();
@@ -775,6 +929,9 @@ async fn handle_request(
                 move |msg| push_job_log(&jobs_l, &jid_l, msg),
                 move |_shot, _ok| {},
             );
+            if let Ok(mut g) = ctrl_slot.lock() {
+                *g = None;
+            }
             let final_status = if ctrl.stop.load(Ordering::Relaxed) {
                 "cancelled"
             } else if res.failed_files > 0 {
@@ -912,9 +1069,10 @@ async fn handle_request(
     write_json(&mut stream, 404, &json!({"ok": false, "error": "Not found"})).await;
 }
 
-pub fn start_agent_bridge(app: AppHandle) {
+pub fn start_agent_bridge(app: AppHandle, locks: BridgeLocks) {
     let home = personal_agent_home();
     let jobs: JobStore = Arc::new(Mutex::new(HashMap::new()));
+    let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNS));
     tauri::async_runtime::spawn(async move {
         let listener = match TcpListener::bind("127.0.0.1:0").await {
             Ok(l) => l,
@@ -941,11 +1099,16 @@ pub fn start_agent_bridge(app: AppHandle) {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
+                    let Ok(permit) = sem.clone().try_acquire_owned() else {
+                        continue;
+                    };
                     let app_c = app.clone();
                     let home_c = home.clone();
                     let jobs_c = jobs.clone();
+                    let locks_c = locks.clone();
                     tokio::spawn(async move {
-                        handle_request(stream, app_c, home_c, jobs_c).await;
+                        let _permit = permit;
+                        handle_request(stream, app_c, home_c, jobs_c, locks_c).await;
                     });
                 }
                 Err(_) => break,

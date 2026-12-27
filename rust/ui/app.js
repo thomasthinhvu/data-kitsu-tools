@@ -1874,7 +1874,7 @@ async function init() {
     renderShots();
     logLine(`Previous session restored: ${state.shots.length} shot(s).`);
   } else {
-    logLine("Data Kitsu Tools 2.17 (Rust + Tauri v2) ready.");
+    logLine("Data Kitsu Tools 2.19 (Rust + Tauri v2) ready.");
   }
 
   window.addEventListener("beforeunload", () => {
@@ -1988,9 +1988,37 @@ async function init() {
     }
   });
   await listen("watch-folder-changed", () => {
-    if (!state.transferRunning && state.shots.length && $("inpCopyFrom").value.trim() && state.session?.watch_folder) {
+    if (!state.transferRunning && !state.scanRunning && state.shots.length && $("inpCopyFrom").value.trim() && state.session?.watch_folder) {
       logLine("Watch folder changed — auto-rescanning...");
       $("btnScan").click();
+    }
+  });
+  await listen("agent-session-updated", async () => {
+    if (state.transferRunning || state.scanRunning) return;
+    try {
+      const fresh = await invoke("get_initial_state");
+      if (fresh?.session) {
+        state.session = fresh.session;
+        state.shots = (fresh.session.shots || []).map((s) => ({ ...s, selected: s.selected !== false }));
+        renderShots();
+        logLine("Synced session update from PersonalAgent.");
+      }
+    } catch (_) {}
+  });
+  await listen("agent-request-kitsu-update", async () => {
+    if (state.transferRunning || state.scanRunning) return;
+    if (!state.kitsu?.authenticated || !state.shots.length) return;
+    try {
+      const payloadShots = state.shots.map((s) => ({ ...s, selected: true }));
+      await invoke("update_kitsu_now", {
+        shots: payloadShots,
+        settings: getScanSettings(),
+        kitsuPublish: getKitsuPublishConfig(true),
+        ffmpegPath: state.session?.ffmpeg_path || "",
+      });
+      logLine("PersonalAgent dispatched Kitsu batch update.");
+    } catch (e) {
+      logLine(`Agent Kitsu update failed: ${e}`);
     }
   });
   await listen("ipc-shots-received", (ev) => {
@@ -2159,7 +2187,12 @@ $("filterPills").addEventListener("click", (e) => {
 $("inpFilterShots").addEventListener("input", (e) => { state.filterText = e.target.value; renderShots(); });
 
 $("btnScan").onclick = async () => {
+  if (state.scanRunning || state.transferRunning) {
+    return logLine("Scan skipped: app is busy.");
+  }
   if (!state.shots.length) return logLine("No shots in list to scan.");
+  state.scanRunning = true;
+  if ($("btnScan")) $("btnScan").disabled = true;
   await persistSession();
   logLine("Scanning source folders...");
   try {
@@ -2172,6 +2205,9 @@ $("btnScan").onclick = async () => {
     logLine("Scan complete.");
   } catch (e) {
     logLine(`Scan failed: ${e}`);
+  } finally {
+    state.scanRunning = false;
+    if ($("btnScan")) $("btnScan").disabled = false;
   }
 };
 

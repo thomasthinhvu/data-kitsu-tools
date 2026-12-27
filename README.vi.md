@@ -125,6 +125,12 @@ python3 data_kitsu_tools.py
     - **Chạy ngầm Publish MP4/JPG không bật cửa sổ CMD:** bổ sung `_silent_subprocess_kwargs()` (`CREATE_NO_WINDOW`, `STARTF_USESHOWWINDOW` + `SW_HIDE`, và `stdin=DEVNULL`) trong `shot_import.py` cho toàn bộ lệnh `ffmpeg` render preview MP4, chụp JPG frame 1 và OCR.
     - **Ghi log quá trình Publish MP4 ngay trong app:** thêm callback `log_cb` trong `render_preview_mp4()` / `capture_first_frame_jpg()` và nối `KitsuPublishWorker.progress` vào `MainWindow.log()` để ghi nhận chi tiết lúc xếp hàng, dung lượng KB / thời gian encode MP4, fallback JPG và lỗi `ffmpeg` vào bảng Log của app (`run_logs/app.log`).
 
+- [26-12-27]
+  - **Version 2.19:**
+    - **Tích hợp PersonalAgent (`agent_bridge.rs` + Drop-in Plugin):** thêm local HTTP bridge (`127.0.0.1:0`, xác thực `X-Agent-Token` constant-time, không mở `exec`/shell), contract ghi mặc định `dry_run=true` kèm guard `state_hash` (`409 Conflict`) và tự backup `session.json.bak`, vòng đời async job (`submit -> job_id -> status / cancel / log_tail`), và Drop-in Plugin hot-reload (`kitsu_data_tools`) tự kiểm tra `/health`.
+    - **Hardening Cổng & Concurrency:** dùng chung khóa single-flight `scan_active` / `transfer_active` / `transfer_ctrl` giữa UI và Agent (chống chồng lệnh copy/scan), thêm timeout 5s + `Semaphore` giới hạn kết nối cho `agent_bridge` và `ipc_server`, tự dọn job cũ (tối đa 50), tự xóa PID chết trong `instances.json` khi mở/tắt app, đồng bộ `agent-session-updated` không gây vòng lặp và khóa `watch-folder-changed` khi app đang bận.
+    - **Hỗ trợ `.mov`/`.mp4` đầy đủ & Biểu đồ Live:** sửa kéo thả, paste/copy path, scan file `.mov`/`.mp4` đứng lẻ, status `MOV Ready`, `Force copy -> Copied`, biểu đồ sparkline `Active Time` / `Transfer Rate`, và giao diện **HyperGlass (`#hg`)** trong Settings (`Appearance`).
+
 - [26-12-07]
   - **Version 2.8.1:**
     - **Ô nhập màu chìm & Đồng bộ màu Live:** chuyển `COPY FROM`, `PASTE TO`, `Filter shots...` và các ô nhập sang nền chìm (`#111216`); sửa nền trong suốt cho `QLabel`/`QCheckBox` trong `QGroupBox`; gắn `QFileSystemWatcher` theo dõi `~/.kitsu_docker/shared_theme.json` để đổi màu live từ `KITSU DOCKER`.

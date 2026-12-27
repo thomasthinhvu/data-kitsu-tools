@@ -33,12 +33,21 @@ use regex::Regex;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::Ordering, Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
+struct ActiveFlagGuard(Arc<AtomicBool>);
+impl Drop for ActiveFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 pub struct AppState {
-    pub transfer_ctrl: Mutex<Option<TransferControl>>,
+    pub transfer_ctrl: Arc<Mutex<Option<TransferControl>>>,
+    pub scan_active: Arc<AtomicBool>,
+    pub transfer_active: Arc<AtomicBool>,
     pub kitsu_api: KitsuApi,
     pub kitsu_session: tokio::sync::Mutex<Option<KitsuSessionInfo>>,
     pub watch_handle: Mutex<Option<RecommendedWatcher>>,
@@ -346,7 +355,20 @@ async fn import_shots_from_text(text: String) -> Result<Vec<Shot>, String> {
 }
 
 #[tauri::command]
-async fn scan_all_shots(mut shots: Vec<Shot>, settings: ScanSettings) -> Result<Vec<Shot>, String> {
+async fn scan_all_shots(
+    state: State<'_, AppState>,
+    mut shots: Vec<Shot>,
+    settings: ScanSettings,
+) -> Result<Vec<Shot>, String> {
+    if state.transfer_active.load(Ordering::SeqCst)
+        || state
+            .scan_active
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+    {
+        return Err("Busy: another scan or transfer is already running".into());
+    }
+    let _guard = ActiveFlagGuard(state.scan_active.clone());
     tokio::task::spawn_blocking(move || {
         scan_shots(&mut shots, &settings)?;
         Ok(shots)
@@ -630,6 +652,15 @@ async fn start_transfer(
     if jobs.is_empty() {
         return Err("No scanned files ready to transfer".into());
     }
+    if state.scan_active.load(Ordering::SeqCst)
+        || state
+            .transfer_active
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+    {
+        return Err("Busy: another scan or transfer is already running".into());
+    }
+    let _transfer_guard = ActiveFlagGuard(state.transfer_active.clone());
 
     let ctrl = TransferControl::default();
     {
@@ -1580,15 +1611,25 @@ fn start_ipc_server(app: AppHandle) {
                 format!("{{\"pid\":{},\"port\":{port}}}", std::process::id()),
             );
         }
+        let sem = Arc::new(tokio::sync::Semaphore::new(8));
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 continue;
             };
+            let Ok(permit) = sem.clone().try_acquire_owned() else {
+                continue;
+            };
             let app_c = app.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 let (reader, mut writer) = stream.into_split();
                 let mut lines = BufReader::new(reader).lines();
-                if let Ok(Some(line)) = lines.next_line().await {
+                if let Ok(Ok(Some(line))) = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    lines.next_line(),
+                )
+                .await
+                {
                     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
                         if val.get("action").and_then(|v| v.as_str()) == Some("add_shots") {
                             if let Some(arr) = val.get("shots").and_then(|v| v.as_array()) {
@@ -1664,18 +1705,25 @@ fn start_ipc_server(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState {
-        transfer_ctrl: Mutex::new(None),
+        transfer_ctrl: Arc::new(Mutex::new(None)),
+        scan_active: Arc::new(AtomicBool::new(false)),
+        transfer_active: Arc::new(AtomicBool::new(false)),
         kitsu_api: KitsuApi::new(),
         kitsu_session: tokio::sync::Mutex::new(None),
         watch_handle: Mutex::new(None),
     };
+    let bridge_locks = crate::net::agent_bridge::BridgeLocks {
+        scan_active: state.scan_active.clone(),
+        transfer_active: state.transfer_active.clone(),
+        transfer_ctrl: state.transfer_ctrl.clone(),
+    };
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(state)
-        .setup(|app| {
+        .setup(move |app| {
             start_theme_watcher(app.handle().clone());
             start_ipc_server(app.handle().clone());
-            crate::net::agent_bridge::start_agent_bridge(app.handle().clone());
+            crate::net::agent_bridge::start_agent_bridge(app.handle().clone(), bridge_locks.clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1723,6 +1771,11 @@ pub fn run() {
             read_changelog_md,
             quicklook_frame,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Data Kitsu Tools");
+        .build(tauri::generate_context!())
+        .expect("error while building Data Kitsu Tools");
+    app.run(|_app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
+            crate::net::agent_bridge::deregister_instance();
+        }
+    });
 }

@@ -117,6 +117,12 @@ python3 data_kitsu_tools.py
     - **Silent MP4/JPG Publish (No CMD Window Flash):** added `_silent_subprocess_kwargs()` (`CREATE_NO_WINDOW`, `STARTF_USESHOWWINDOW` + `SW_HIDE`, and `stdin=DEVNULL`) in `shot_import.py` across `ffmpeg` preview encoding, frame-1 JPG capture, and OCR subprocess calls.
     - **In-App MP4 Publish Logging:** added `log_cb` diagnostics in `render_preview_mp4()` / `capture_first_frame_jpg()` and wired `KitsuPublishWorker.progress` to `MainWindow.log()` so queued publishes, silent encode timing/KB size, burn-in fallbacks, JPG fallbacks, and ffmpeg errors are logged directly in the app Log Panel (`run_logs/app.log`).
 
+- [26-12-27]
+  - **Version 2.19:**
+    - **PersonalAgent Integration (`agent_bridge.rs` + Drop-in Plugin):** added token-authenticated local HTTP bridge (`127.0.0.1:0`, constant-time `X-Agent-Token`, zero `exec`/shell endpoints), `dry_run=true` default write contract with `state_hash` TOCTOU guard and `session.json.bak` auto-backup, async job lifecycle (`submit -> job_id -> status / cancel / log_tail`), and hot-reloadable Drop-in Plugin (`kitsu_data_tools`) with live `/health` discovery.
+    - **Port & Concurrency Hardening:** shared single-flight `scan_active` / `transfer_active` / `transfer_ctrl` locks between UI and Agent (returning `409 Conflict` when busy), added 5s TCP timeouts and connection `Semaphore` caps on both `agent_bridge` and `ipc_server`, bounded job store eviction (50 max), automatic `instances.json` stale pruning + exit deregistration, and loop-free `agent-session-updated` UI sync + `watch-folder-changed` guard.
+    - **Full `.mov`/`.mp4` Support & Live Telemetry Charts:** fixed `.mov`/`.mp4` drag-and-drop, path pasting, deep folder standalone file scanning, `MOV Ready` QC status, `Force copy -> Copied` auto-reset, live `Active Time` / `Transfer Rate` sparkline cards, and optional **HyperGlass (`#hg`)** theme in Settings (`Appearance`).
+
 - [26-12-07]
   - **Version 2.8.1:**
     - **Sunken Inputs & Live Global Theme Sync:** recessed `bg_input` (`#111216`) styling for `COPY FROM`, `PASTE TO`, `Filter shots...`, and all input fields; fixed `QLabel`/`QCheckBox` transparent background inside `QGroupBox`; attached `QFileSystemWatcher` on `~/.kitsu_docker/shared_theme.json` for live color updates from `KITSU DOCKER`.
