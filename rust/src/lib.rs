@@ -1675,6 +1675,7 @@ pub fn run() {
         .setup(|app| {
             start_theme_watcher(app.handle().clone());
             start_ipc_server(app.handle().clone());
+            crate::net::agent_bridge::start_agent_bridge(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
