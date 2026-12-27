@@ -126,6 +126,12 @@ python3 data_kitsu_tools.py
     - **Ghi log quá trình Publish MP4 ngay trong app:** thêm callback `log_cb` trong `render_preview_mp4()` / `capture_first_frame_jpg()` và nối `KitsuPublishWorker.progress` vào `MainWindow.log()` để ghi nhận chi tiết lúc xếp hàng, dung lượng KB / thời gian encode MP4, fallback JPG và lỗi `ffmpeg` vào bảng Log của app (`run_logs/app.log`).
 
 - [26-12-27]
+  - **Version 2.20:**
+    - **AppVault (`/zip`) Updater & Rollback (`appvault.rs`):** kiểm tra cập nhật ký HMAC-SHA256 từ `https://thomasvfx.duckdns.org/DATA/api/v1/manifest` (fallback GitHub), kiểm tra SHA-256, backup `.backups/` và lệnh `rollback_app_update`.
+    - **Transfer Journal & Topology Auto-Threads (`copy_engine.rs`):** thêm nhật ký `transfer_journal.jsonl` (`get_transfer_history`) và `recommended_auto_threads` theo topology ổ đĩa (cùng ổ = `3`, mạng UNC = `6`, NVMe/SSD khác ổ = `6–12`).
+    - **Đa nền tảng macOS/Linux & CI:** bổ sung `open -R` (macOS) / `xdg-open` (Linux) cho `open_in_explorer`, `df -kP` cho `get_free_space_bytes`, nâng `actions/checkout@v5`, và đặt tên file build kèm version (`DataKitsuTools-<ver>-windows-x64-portable.exe`).
+    - **QuickLook Contact Sheet, QC Anomaly Diff & Comment Template:** thêm `ffprobe` metadata + contact sheet 3 frame (Đầu/Giữa/Cuối), `compare_prev_version_anomaly` (cảnh báo lệch frame & tụt size >35%), và `kitsu_comment_template` theo từng profile.
+    - **Mở rộng PersonalAgent Orchestration:** thêm `GET /profiles`, `POST /profiles/switch` (`dry_run=true` + guard `state_hash`) và tool `kdt_list_profiles` / `kdt_switch_profile` trong Drop-in Plugin.
   - **Version 2.19:**
     - **Tích hợp PersonalAgent (`agent_bridge.rs` + Drop-in Plugin):** thêm local HTTP bridge (`127.0.0.1:0`, xác thực `X-Agent-Token` constant-time, không mở `exec`/shell), contract ghi mặc định `dry_run=true` kèm guard `state_hash` (`409 Conflict`) và tự backup `session.json.bak`, vòng đời async job (`submit -> job_id -> status / cancel / log_tail`), và Drop-in Plugin hot-reload (`kitsu_data_tools`) tự kiểm tra `/health`.
     - **Hardening Cổng & Concurrency:** dùng chung khóa single-flight `scan_active` / `transfer_active` / `transfer_ctrl` giữa UI và Agent (chống chồng lệnh copy/scan), thêm timeout 5s + `Semaphore` giới hạn kết nối cho `agent_bridge` và `ipc_server`, tự dọn job cũ (tối đa 50), tự xóa PID chết trong `instances.json` khi mở/tắt app, đồng bộ `agent-session-updated` không gây vòng lặp và khóa `watch-folder-changed` khi app đang bận.

@@ -3,6 +3,61 @@ use blake2::{Blake2b512, Digest as Blake2Digest};
 use crc32fast::Hasher as Crc32Hasher;
 use sha2::Sha256;
 use std::cell::RefCell;
+
+/// Detect drive topology from source/destination paths for smart auto-thread sizing.
+pub fn recommended_auto_threads(src: &Path, dst: &Path) -> usize {
+    let s = src.to_string_lossy().to_ascii_lowercase();
+    let d = dst.to_string_lossy().to_ascii_lowercase();
+    let is_net = s.starts_with(r"\\") || d.starts_with(r"\\");
+    if is_net {
+        return 6;
+    }
+    let s_root = s.get(0..2).unwrap_or("");
+    let d_root = d.get(0..2).unwrap_or("");
+    if !s_root.is_empty() && s_root == d_root && s_root.ends_with(':') {
+        return 3; // Same physical drive: avoid seek thrashing
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(6, 12))
+        .unwrap_or(8)
+}
+
+/// Append a crash-safe JSON line entry to `run_logs/transfer_journal.jsonl`.
+pub fn append_journal_line(entry: &serde_json::Value) {
+    let dir = dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Data Kitsu Tools")
+        .join("run_logs");
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join("transfer_journal.jsonl");
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        if let Ok(line) = serde_json::to_string(entry) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+/// Return recent run summary entries from `transfer_journal.jsonl`.
+pub fn read_recent_journal(limit: usize) -> Vec<serde_json::Value> {
+    let path = dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Data Kitsu Tools")
+        .join("run_logs")
+        .join("transfer_journal.jsonl");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut items: Vec<serde_json::Value> = raw
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .collect();
+    if items.len() > limit {
+        items.drain(0..items.len() - limit);
+    }
+    items.reverse();
+    items
+}
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};

@@ -26,7 +26,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Linux dependencies
         if: matrix.os == 'ubuntu-22.04'
@@ -52,16 +52,18 @@ jobs:
           projectPath: rust
           tagName: ${{ github.ref_name }}
           releaseName: 'Data Kitsu Tools ${{ github.ref_name }}'
-          releaseBody: 'Ready-to-run builds for Windows, macOS (Apple Silicon), and Linux.'
+          releaseBody: 'Ready-to-run versioned builds for Windows, macOS (Apple Silicon), and Linux.'
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
 
-      - name: Upload standalone Windows portable .exe
+      - name: Upload versioned standalone Windows portable .exe
         if: matrix.os == 'windows-latest'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          Copy-Item rust/target/release/DataKitsuTools.exe DataKitsuTools-windows-x64-portable.exe
-          gh release upload "${{ github.ref_name }}" DataKitsuTools-windows-x64-portable.exe --clobber
+          $ver = "${{ github.ref_name }}"
+          $out = "DataKitsuTools-$ver-windows-x64-portable.exe"
+          Copy-Item rust/target/release/DataKitsuTools.exe $out
+          gh release upload "$ver" $out --clobber

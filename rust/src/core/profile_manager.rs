@@ -33,6 +33,7 @@ pub struct ProjectProfile {
     pub quick_fetch_task: String,
     pub quick_fetch_statuses: Vec<String>,
     pub quick_fetch_assignees: Vec<String>,
+    pub kitsu_comment_template: String,
 }
 
 impl Default for ProjectProfile {
@@ -62,6 +63,7 @@ impl Default for ProjectProfile {
             quick_fetch_task: String::new(),
             quick_fetch_statuses: Vec::new(),
             quick_fetch_assignees: Vec::new(),
+            kitsu_comment_template: String::new(),
         }
     }
 }
@@ -131,6 +133,7 @@ pub struct SessionData {
     pub hg_surface: u8,
     pub hg_flat_maximized: bool,
     pub hg_freeze_behind: bool,
+    pub kitsu_comment_template: String,
 }
 
 impl Default for SessionData {
@@ -198,6 +201,7 @@ impl Default for SessionData {
             hg_surface: 50,
             hg_flat_maximized: false,
             hg_freeze_behind: false,
+            kitsu_comment_template: String::new(),
         }
     }
 }

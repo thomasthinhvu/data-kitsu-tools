@@ -580,6 +580,106 @@ async fn handle_request(
         return;
     }
 
+    if method == "GET" && path == "/profiles" {
+        let session = load_session();
+        let list: Vec<Value> = session
+            .profiles
+            .iter()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "active": p.id == session.active_profile_id,
+                    "copy_from": p.copy_from,
+                    "paste_to": p.paste_to,
+                    "kitsu_project_name": p.kitsu_project_name,
+                })
+            })
+            .collect();
+        write_json(
+            &mut stream,
+            200,
+            &json!({"ok": true, "active_profile_id": session.active_profile_id, "profiles": list}),
+        )
+        .await;
+        return;
+    }
+
+    if method == "POST" && path == "/profiles/switch" {
+        let dry_run = body.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+        let query = body
+            .get("profile")
+            .or_else(|| body.get("profile_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let session = load_session();
+        let current_hash = compute_state_hash(&session);
+        let target = session.profiles.iter().find(|p| {
+            p.id.to_ascii_lowercase() == query || p.name.to_ascii_lowercase() == query
+        }).cloned();
+        let Some(prof) = target else {
+            write_json(&mut stream, 404, &json!({"ok": false, "error": format!("Profile not found: {query}")})).await;
+            return;
+        };
+        let actions = vec![json!({
+            "action": "switch_profile",
+            "profile_id": prof.id,
+            "profile_name": prof.name,
+            "copy_from": prof.copy_from,
+            "paste_to": prof.paste_to,
+        })];
+        if dry_run {
+            write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "dry_run": true,
+                    "risk_tier": "T1_SAFE_MUTATE",
+                    "state_hash": current_hash,
+                    "backup_path": null,
+                    "actions": actions,
+                }),
+            )
+            .await;
+            return;
+        }
+        if let Err((code, err)) = check_state_hash_guard(&body, &current_hash) {
+            write_json(&mut stream, code, &err).await;
+            return;
+        }
+        let backup_path = backup_session_file(&session_file_path()).ok().flatten();
+        let mut updated = session;
+        updated.active_profile_id = prof.id;
+        updated.copy_from = prof.copy_from;
+        updated.paste_to = prof.paste_to;
+        updated.mirror_enabled = prof.mirror_enabled;
+        updated.mirror_to = prof.mirror_to;
+        updated.kitsu_project_id = prof.kitsu_project_id;
+        updated.kitsu_project_name = prof.kitsu_project_name;
+        if let Err(e) = save_session(&updated) {
+            write_json(&mut stream, 500, &json!({"ok": false, "error": e})).await;
+            return;
+        }
+        let _ = app.emit("agent-session-updated", json!({"active_profile_id": updated.active_profile_id}));
+        write_json(
+            &mut stream,
+            200,
+            &json!({
+                "ok": true,
+                "dry_run": false,
+                "risk_tier": "T1_SAFE_MUTATE",
+                "state_hash": compute_state_hash(&updated),
+                "backup_path": backup_path,
+                "actions": actions,
+            }),
+        )
+        .await;
+        return;
+    }
+
     if method == "GET" && path == "/free-space" {
         let session = load_session();
         let target = query_param(&raw_path, "path")

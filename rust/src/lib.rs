@@ -24,8 +24,8 @@ use crate::net::kitsu_client::{
     KitsuNamedItem, KitsuPerson, KitsuProject, KitsuSessionInfo, KitsuShotRecord, KitsuTaskStatus,
 };
 use crate::net::media_bridge::{
-    capture_first_frame_jpg, discover_openrv_executables, find_ffmpeg, launch_openrv,
-    launch_openrv_multi, open_in_explorer, render_preview_mp4,
+    capture_contact_sheet_jpg, capture_first_frame_jpg, discover_openrv_executables, find_ffmpeg,
+    launch_openrv, launch_openrv_multi, open_in_explorer, probe_media_metadata, render_preview_mp4,
 };
 use base64::Engine;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -675,9 +675,10 @@ async fn start_transfer(
     let app_log = app.clone();
     let hash_kind = HashKind::from_str_loose(&settings.hash_kind);
     let threads = if settings.auto_threads {
-        std::thread::available_parallelism()
-            .map(|n| n.get().clamp(4, 16))
-            .unwrap_or(8)
+        crate::engine::copy_engine::recommended_auto_threads(
+            Path::new(settings.copy_from.trim()),
+            Path::new(settings.paste_to.trim()),
+        )
     } else {
         settings.threads
     };
@@ -1322,8 +1323,15 @@ async fn open_log_folder() -> Result<(), String> {
 
 #[tauri::command]
 async fn check_github_update() -> Result<String, String> {
+    if let Ok(res) = crate::net::appvault::check_update_appvault(env!("CARGO_PKG_VERSION")).await {
+        return Ok(format!(
+            "{} (AppVault{})",
+            res.latest_version,
+            if res.has_update { " - NEW" } else { " - Up to date" }
+        ));
+    }
     let client = reqwest::Client::builder()
-        .user_agent("DataKitsuTools/2.13")
+        .user_agent(concat!("DataKitsuTools/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
@@ -1336,7 +1344,18 @@ async fn check_github_update() -> Result<String, String> {
         return Err(format!("GitHub HTTP {}", resp.status()));
     }
     let val: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(val["tag_name"].as_str().unwrap_or("2.13").to_string())
+    Ok(val["tag_name"].as_str().unwrap_or(env!("CARGO_PKG_VERSION")).to_string())
+}
+
+#[tauri::command]
+async fn rollback_app_update() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    crate::net::appvault::rollback_latest_backup(&exe)
+}
+
+#[tauri::command]
+async fn get_transfer_history(limit: Option<usize>) -> Result<Vec<serde_json::Value>, String> {
+    Ok(crate::engine::copy_engine::read_recent_journal(limit.unwrap_or(30)))
 }
 
 #[tauri::command]
@@ -1349,8 +1368,23 @@ async fn read_changelog_md() -> Result<String, String> {
 async fn quicklook_frame(ffmpeg_path: String, file_path: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
         let ff = find_ffmpeg(&ffmpeg_path).ok_or("FFmpeg not found for QuickLook")?;
+        let p = PathBuf::from(&file_path);
         let out_jpg = std::env::temp_dir().join("dkt_quicklook.jpg");
-        capture_first_frame_jpg(&ff, &[PathBuf::from(&file_path)], &out_jpg)?;
+        if p.is_dir() {
+            let mut imgs: Vec<PathBuf> = std::fs::read_dir(&p)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|x| x.is_file())
+                .collect();
+            imgs.sort();
+            capture_contact_sheet_jpg(&ff, &imgs, &out_jpg)?;
+        } else {
+            let _meta = probe_media_metadata(&ff, &p);
+            capture_first_frame_jpg(&ff, &[p], &out_jpg)?;
+        }
         let bytes = std::fs::read(&out_jpg).map_err(|e| e.to_string())?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
         Ok(format!("data:image/jpeg;base64,{b64}"))
@@ -1471,9 +1505,10 @@ async fn retry_failed_jobs(
     let app_log = app.clone();
     let hash_kind = HashKind::from_str_loose(&settings.hash_kind);
     let threads = if settings.auto_threads {
-        std::thread::available_parallelism()
-            .map(|n| n.get().clamp(4, 16))
-            .unwrap_or(8)
+        crate::engine::copy_engine::recommended_auto_threads(
+            Path::new(settings.copy_from.trim()),
+            Path::new(settings.paste_to.trim()),
+        )
     } else {
         settings.threads
     };
@@ -1768,6 +1803,8 @@ pub fn run() {
             open_external_url,
             open_log_folder,
             check_github_update,
+            rollback_app_update,
+            get_transfer_history,
             read_changelog_md,
             quicklook_frame,
         ])

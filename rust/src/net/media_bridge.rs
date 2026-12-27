@@ -305,5 +305,109 @@ pub fn open_in_explorer(target_path: &Path) -> Result<(), String> {
                 .map_err(|e| format!("Explorer error: {e}"))?;
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("open");
+        if target_path.is_file() {
+            cmd.arg("-R").arg(target_path);
+        } else {
+            cmd.arg(target_path);
+        }
+        cmd.spawn().map_err(|e| format!("Finder error: {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dir = if target_path.is_file() {
+            target_path.parent().unwrap_or(target_path)
+        } else {
+            target_path
+        };
+        Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("xdg-open error: {e}"))?;
+    }
     Ok(())
+}
+
+pub fn probe_media_metadata(ffmpeg_bin: &str, file_path: &Path) -> serde_json::Value {
+    let ffprobe = if ffmpeg_bin.to_ascii_lowercase().contains("ffmpeg") {
+        let p = Path::new(ffmpeg_bin);
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("ffmpeg")
+            .replace("ffmpeg", "ffprobe")
+            .replace("FFMPEG", "ffprobe");
+        p.with_file_name(name).to_string_lossy().into_owned()
+    } else {
+        "ffprobe".to_string()
+    };
+    let mut cmd = Command::new(&ffprobe);
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=codec_name,width,height,r_frame_rate,nb_frames,duration",
+        "-of",
+        "json",
+    ])
+    .arg(file_path)
+    .stdin(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                if let Some(st) = val.get("streams").and_then(|s| s.get(0)) {
+                    return st.clone();
+                }
+            }
+        }
+    }
+    serde_json::json!({})
+}
+
+pub fn capture_contact_sheet_jpg(
+    ffmpeg_bin: &str,
+    files: &[PathBuf],
+    out_jpg: &Path,
+) -> Result<PathBuf, String> {
+    if files.len() < 3 {
+        return capture_first_frame_jpg(ffmpeg_bin, files, out_jpg);
+    }
+    let tmp = std::env::temp_dir().join("dkt_cs");
+    let _ = std::fs::create_dir_all(&tmp);
+    let picks = [0usize, files.len() / 2, files.len() - 1];
+    let mut parts = Vec::new();
+    for (i, idx) in picks.iter().enumerate() {
+        let p = tmp.join(format!("f_{i}.jpg"));
+        if capture_first_frame_jpg(ffmpeg_bin, &[files[*idx].clone()], &p).is_ok() {
+            parts.push(p);
+        }
+    }
+    if parts.len() < 3 {
+        return capture_first_frame_jpg(ffmpeg_bin, files, out_jpg);
+    }
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.arg("-y").args(["-loglevel", "error"]).stdin(Stdio::null());
+    for p in &parts {
+        cmd.arg("-i").arg(p);
+    }
+    cmd.args([
+        "-filter_complex",
+        "[0:v]scale=426:-2[a];[1:v]scale=426:-2[b];[2:v]scale=426:-2[c];[a][b][c]hstack=inputs=3",
+        "-q:v",
+        "3",
+    ])
+    .arg(out_jpg);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd.output().map_err(|e| format!("Contact sheet failed: {e}"))?;
+    if !out.status.success() || !out_jpg.is_file() {
+        return capture_first_frame_jpg(ffmpeg_bin, files, out_jpg);
+    }
+    Ok(out_jpg.to_path_buf())
 }

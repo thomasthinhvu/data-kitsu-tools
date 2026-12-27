@@ -1874,7 +1874,7 @@ async function init() {
     renderShots();
     logLine(`Previous session restored: ${state.shots.length} shot(s).`);
   } else {
-    logLine("Data Kitsu Tools 2.19 (Rust + Tauri v2) ready.");
+    logLine("Data Kitsu Tools 2.20 (Rust + Tauri v2) ready.");
   }
 
   window.addEventListener("beforeunload", () => {

@@ -692,6 +692,32 @@ pub fn get_free_space_bytes(path: &Path) -> Option<u64> {
             return Some(avail);
         }
     }
+    #[cfg(unix)]
+    {
+        let mut cur = path.to_path_buf();
+        while !cur.exists() {
+            if !cur.pop() {
+                return None;
+            }
+        }
+        if let Ok(out) = std::process::Command::new("df")
+            .arg("-kP")
+            .arg(&cur)
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Some(line) = text.lines().nth(1) {
+                    let cols: Vec<&str> = line.split_whitespace().collect();
+                    if cols.len() >= 4 {
+                        if let Ok(kb) = cols[3].parse::<u64>() {
+                            return Some(kb.saturating_mul(1024));
+                        }
+                    }
+                }
+            }
+        }
+    }
     None
 }
 

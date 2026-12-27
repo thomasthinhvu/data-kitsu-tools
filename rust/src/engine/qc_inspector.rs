@@ -275,6 +275,34 @@ pub fn compare_version_frames(
     None
 }
 
+/// Compare a new render version against a previous destination version to flag
+/// frame-count drift or average frame-size drop (>35% suggests black frames / missing AOVs).
+pub fn compare_prev_version_anomaly(
+    new_count: usize,
+    new_total_bytes: u64,
+    prev_count: usize,
+    prev_total_bytes: u64,
+) -> Option<String> {
+    if prev_count == 0 || prev_total_bytes == 0 || new_count == 0 {
+        return None;
+    }
+    let mut warnings = Vec::new();
+    if new_count != prev_count {
+        warnings.push(format!("count drift ({prev_count}f -> {new_count}f)"));
+    }
+    let prev_avg = prev_total_bytes as f64 / prev_count as f64;
+    let new_avg = new_total_bytes as f64 / new_count as f64;
+    if prev_avg > 0.0 && new_avg < prev_avg * 0.65 {
+        let drop_pct = ((1.0 - (new_avg / prev_avg)) * 100.0).round() as i32;
+        warnings.push(format!("avg size drop -{drop_pct}%"));
+    }
+    if warnings.is_empty() {
+        None
+    } else {
+        Some(format!("QC diff: {}", warnings.join(", ")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
